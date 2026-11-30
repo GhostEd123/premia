@@ -79,7 +79,13 @@ class WatchPartyDto {
       ),
       filmId: JsonUtils.string(_json, ['filmId'], fallback: film?.id ?? ''),
       status: JsonUtils.string(_json, ['status'], fallback: 'waiting'),
-      isHost: _json['isHost'] is bool ? _json['isHost'] as bool : true,
+      userId: JsonUtils.stringOrNull(_json, ['userId']),
+      isHost: _json['isHost'] is bool
+          ? _json['isHost'] as bool
+          : (_json['type'] == 'watch_party' || _json.containsKey('guestName')
+                ? false
+                : true),
+      hostUserId: JsonUtils.stringOrNull(_json, ['hostUserId']),
       hostOnline:
           _json['hostOnline'] is bool ? _json['hostOnline'] as bool : true,
       totalPasses: totalPasses,
@@ -87,6 +93,7 @@ class WatchPartyDto {
       guests: guests,
       socketToken: JsonUtils.stringOrNull(_json, ['socketToken']),
       accessToken: JsonUtils.stringOrNull(_json, ['accessToken']),
+      inviteToken: JsonUtils.stringOrNull(_json, ['inviteToken']),
       film: film,
     );
   }
@@ -105,14 +112,22 @@ class PartiesRepositoryImpl implements PartiesRepository {
   bool _isConnectedToNamespace = false;
   final List<String> _pendingSocketFrames = [];
 
-  final StreamController<String> _quickMessageController =
-      StreamController<String>.broadcast();
-  final StreamController<String> _reactionController =
-      StreamController<String>.broadcast();
+  final StreamController<({String text, String? username, String? userId})>
+      _quickMessageController =
+      StreamController<
+        ({String text, String? username, String? userId})
+      >.broadcast();
+  final StreamController<({String emoji, String? username, String? userId})>
+      _reactionController =
+      StreamController<
+        ({String emoji, String? username, String? userId})
+      >.broadcast();
   final StreamController<WatchParty> _lobbyUpdateController =
       StreamController<WatchParty>.broadcast();
   final StreamController<PartyStartedEvent> _partyStartedController =
       StreamController<PartyStartedEvent>.broadcast();
+  final StreamController<HostChangedEvent> _hostChangedController =
+      StreamController<HostChangedEvent>.broadcast();
   final StreamController<PartyPlaybackSync> _playbackSyncController =
       StreamController<PartyPlaybackSync>.broadcast();
 
@@ -121,10 +136,12 @@ class PartiesRepositoryImpl implements PartiesRepository {
   bool _lastKnownHostPaused = false;
 
   @override
-  Stream<String> get incomingQuickMessages => _quickMessageController.stream;
+  Stream<({String text, String? username, String? userId})>
+      get incomingQuickMessages => _quickMessageController.stream;
 
   @override
-  Stream<String> get incomingReactions => _reactionController.stream;
+  Stream<({String emoji, String? username, String? userId})>
+      get incomingReactions => _reactionController.stream;
 
   @override
   Stream<WatchParty> get lobbyUpdates => _lobbyUpdateController.stream;
@@ -132,6 +149,10 @@ class PartiesRepositoryImpl implements PartiesRepository {
   @override
   Stream<PartyStartedEvent> get partyStartedEvents =>
       _partyStartedController.stream;
+
+  @override
+  Stream<HostChangedEvent> get hostChangedEvents =>
+      _hostChangedController.stream;
 
   @override
   Stream<PartyPlaybackSync> get playbackSyncEvents =>
@@ -237,7 +258,9 @@ class PartiesRepositoryImpl implements PartiesRepository {
       body: {'inviteToken': inviteToken.trim()},
     );
     final map = JsonUtils.asMap(raw);
-    final party = WatchPartyDto.fromJson(map).toEntity().copyWith(isHost: false);
+    final dtoParty = WatchPartyDto.fromJson(map).toEntity();
+    final isHost = map['isHost'] is bool ? map['isHost'] as bool : false;
+    final party = dtoParty.copyWith(isHost: isHost);
     if (party.accessToken != null && party.accessToken!.isNotEmpty) {
       _http.setBearerToken(party.accessToken);
     }
@@ -401,17 +424,56 @@ class PartiesRepositoryImpl implements PartiesRepository {
         payload,
         const ['text', 'message', 'content', 'msg', 'quickMessage'],
       );
+      final username = _extractString(
+        payload,
+        const ['username', 'senderName', 'userName', 'name'],
+      );
+      final senderUserId = _extractString(
+        payload,
+        const ['userId', 'senderId', 'id'],
+      );
       if (text != null && text.isNotEmpty) {
-        _quickMessageController.add(text);
+        _quickMessageController.add((
+          text: text,
+          username: username,
+          userId: senderUserId,
+        ));
       }
     } else if (event == 'receiveReaction') {
       final emoji = _extractString(
         payload,
         const ['emoji', 'reaction', 'icon', 'content'],
       );
+      final username = _extractString(
+        payload,
+        const ['username', 'senderName', 'userName', 'name'],
+      );
+      final senderUserId = _extractString(
+        payload,
+        const ['userId', 'senderId', 'id'],
+      );
       if (emoji != null && emoji.isNotEmpty) {
-        _reactionController.add(emoji);
+        _reactionController.add((
+          emoji: emoji,
+          username: username,
+          userId: senderUserId,
+        ));
       }
+    } else if (event == 'hostChanged' && payload is Map) {
+      final map = Map<String, dynamic>.from(payload);
+      _hostChangedController.add(
+        HostChangedEvent(
+          partyId: JsonUtils.string(map, ['partyId']),
+          newHostUserId: JsonUtils.string(map, ['newHostUserId']),
+          newHostName: JsonUtils.string(
+            map,
+            ['newHostName', 'hostName'],
+            fallback: 'Host',
+          ),
+          previousHostUserId:
+              JsonUtils.stringOrNull(map, ['previousHostUserId']),
+        ),
+      );
     } else if (event == 'lobbyUpdated' && payload is Map) {
       final map = Map<String, dynamic>.from(payload);
       _lobbyUpdateController.add(WatchPartyDto.fromJson(map).toEntity());
@@ -434,17 +496,24 @@ class PartiesRepositoryImpl implements PartiesRepository {
       final map = payload is Map
           ? Map<String, dynamic>.from(payload)
           : <String, dynamic>{};
-      final action = JsonUtils.string(map, ['action'], fallback: 'sync')
-          .toLowerCase();
+      final action = JsonUtils.string(
+        map,
+        ['action', 'type', 'status'],
+        fallback: 'sync',
+      ).toLowerCase();
       final ts = JsonUtils.decimal(
         map,
         ['timestamp', 'currentTime', 'elapsedTime'],
         fallback: -1,
       );
-      if (action == 'pause' || action == 'paused') {
+      if (action.contains('pause')) {
         _lastKnownHostPaused = true;
-      } else if (action == 'play' || action == 'resume' || action == 'playing') {
+      } else if (action.contains('play') || action.contains('resume')) {
         _lastKnownHostPaused = false;
+      } else if (map['isPaused'] is bool) {
+        _lastKnownHostPaused = map['isPaused'] as bool;
+      } else if (map['paused'] is bool) {
+        _lastKnownHostPaused = map['paused'] as bool;
       }
       _playbackSyncController.add(
         PartyPlaybackSync(
@@ -455,7 +524,9 @@ class PartiesRepositoryImpl implements PartiesRepository {
         ),
       );
     } else if (event == 'syncTimestamp') {
-      // Server broadcast from host's `timeUpdate` ({ timestamp }) or on `joinParty`
+      // Server broadcast from host's `timeUpdate` ({ timestamp }) or on `joinParty`.
+      // Because `timeUpdate` is only emitted while the host is actively playing,
+      // receiving advancing `syncTimestamp` frames means the host is playing!
       final ts = payload is num
           ? payload.toDouble()
           : (payload is Map
@@ -466,10 +537,11 @@ class PartiesRepositoryImpl implements PartiesRepository {
                 )
               : (double.tryParse(payload?.toString() ?? '') ?? -1));
       if (ts > 0) {
+        _lastKnownHostPaused = false;
         _playbackSyncController.add(
           PartyPlaybackSync(
             currentTimeSeconds: ts,
-            isPaused: _lastKnownHostPaused,
+            isPaused: false,
             action: 'sync',
             receivedAt: DateTime.now(),
           ),
@@ -542,6 +614,13 @@ class PartiesRepositoryImpl implements PartiesRepository {
     } else if (action == 'play' || action == 'resume') {
       _emitEvent('videoAction', {
         'action': 'play',
+        'timestamp': safeTimestamp,
+      });
+      _emitEvent('videoAction', {
+        'action': 'resume',
+        'timestamp': safeTimestamp,
+      });
+      _emitEvent('timeUpdate', {
         'timestamp': safeTimestamp,
       });
     } else if (action == 'seek') {

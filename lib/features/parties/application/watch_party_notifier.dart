@@ -16,10 +16,12 @@ class FloatingReaction {
     required this.emoji,
     required this.xOffset,
     required this.createdAt,
+    this.username,
   });
 
   final String id;
   final String emoji;
+  final String? username;
   final double xOffset; // 0.0 to 1.0
   final DateTime createdAt;
 }
@@ -32,10 +34,12 @@ class FloatingMessage {
     required this.text,
     required this.xOffset,
     required this.createdAt,
+    this.username,
   });
 
   final String id;
   final String text;
+  final String? username;
   final double xOffset; // 0.0 to 1.0
   final DateTime createdAt;
 }
@@ -53,6 +57,7 @@ class WatchPartyState {
     this.inviteError,
     this.actionFeedbackMessage,
     this.partyStartedEvent,
+    this.hostChangedEvent,
     this.hostPlaybackSync,
     this.activeReactions = const [],
     this.activeMessages = const [],
@@ -70,6 +75,7 @@ class WatchPartyState {
   final String? inviteError;
   final String? actionFeedbackMessage;
   final PartyStartedEvent? partyStartedEvent;
+  final HostChangedEvent? hostChangedEvent;
   final PartyPlaybackSync? hostPlaybackSync;
   final List<FloatingReaction> activeReactions;
   final List<FloatingMessage> activeMessages;
@@ -87,6 +93,7 @@ class WatchPartyState {
     Object? inviteError = _keep,
     Object? actionFeedbackMessage = _keep,
     Object? partyStartedEvent = _keep,
+    Object? hostChangedEvent = _keep,
     Object? hostPlaybackSync = _keep,
     List<FloatingReaction>? activeReactions,
     List<FloatingMessage>? activeMessages,
@@ -113,6 +120,9 @@ class WatchPartyState {
     partyStartedEvent: partyStartedEvent == _keep
         ? this.partyStartedEvent
         : partyStartedEvent as PartyStartedEvent?,
+    hostChangedEvent: hostChangedEvent == _keep
+        ? this.hostChangedEvent
+        : hostChangedEvent as HostChangedEvent?,
     hostPlaybackSync: hostPlaybackSync == _keep
         ? this.hostPlaybackSync
         : hostPlaybackSync as PartyPlaybackSync?,
@@ -126,15 +136,19 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
   Timer? _reactionCleanupTimer;
   Timer? _messageCleanupTimer;
   Timer? _syncTimer;
-  StreamSubscription<String>? _incomingMsgSub;
-  StreamSubscription<String>? _incomingReactionSub;
+  StreamSubscription<({String text, String? username, String? userId})>?
+      _incomingMsgSub;
+  StreamSubscription<({String emoji, String? username, String? userId})>?
+      _incomingReactionSub;
   StreamSubscription<WatchParty>? _lobbyUpdateSub;
   StreamSubscription<PartyStartedEvent>? _partyStartedSub;
+  StreamSubscription<HostChangedEvent>? _hostChangedSub;
   StreamSubscription<PartyPlaybackSync>? _playbackSyncSub;
   String? _lastLocallySentMessage;
   DateTime? _lastLocallySentMessageAt;
   String? _lastLocallySentReaction;
   DateTime? _lastLocallySentReactionAt;
+  double? _lastPolledSyncTimestamp;
 
   static const QuickMessages _defaultQuickMessages = QuickMessages(
     messages: [
@@ -160,6 +174,7 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
       _incomingReactionSub?.cancel();
       _lobbyUpdateSub?.cancel();
       _partyStartedSub?.cancel();
+      _hostChangedSub?.cancel();
       _playbackSyncSub?.cancel();
       try {
         ref.read(partiesRepositoryProvider).disconnectWatchParty();
@@ -224,29 +239,42 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
       _incomingReactionSub?.cancel();
       _lobbyUpdateSub?.cancel();
       _partyStartedSub?.cancel();
+      _hostChangedSub?.cancel();
       _playbackSyncSub?.cancel();
 
-      _incomingMsgSub = repo.incomingQuickMessages.listen((text) {
+      _incomingMsgSub = repo.incomingQuickMessages.listen((msg) {
         final now = DateTime.now();
-        if (_lastLocallySentMessage == text &&
+        if (_lastLocallySentMessage == msg.text &&
             _lastLocallySentMessageAt != null &&
             now.difference(_lastLocallySentMessageAt!) <
                 const Duration(milliseconds: 900)) {
           _lastLocallySentMessage = null;
           return;
         }
-        _spawnFloatingMessage(text);
+        _spawnFloatingMessage(
+          msg.text,
+          username: _resolveSenderUsername(
+            rawUsername: msg.username,
+            senderUserId: msg.userId,
+          ),
+        );
       });
-      _incomingReactionSub = repo.incomingReactions.listen((emoji) {
+      _incomingReactionSub = repo.incomingReactions.listen((rx) {
         final now = DateTime.now();
-        if (_lastLocallySentReaction == emoji &&
+        if (_lastLocallySentReaction == rx.emoji &&
             _lastLocallySentReactionAt != null &&
             now.difference(_lastLocallySentReactionAt!) <
                 const Duration(milliseconds: 900)) {
           _lastLocallySentReaction = null;
           return;
         }
-        _spawnFloatingReaction(emoji);
+        _spawnFloatingReaction(
+          rx.emoji,
+          username: _resolveSenderUsername(
+            rawUsername: rx.username,
+            senderUserId: rx.userId,
+          ),
+        );
       });
       _lobbyUpdateSub = repo.lobbyUpdates.listen((updated) {
         state = state.copyWith(
@@ -256,6 +284,7 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
                 : state.party.partyId,
             status: updated.status,
             hostOnline: updated.hostOnline,
+            hostUserId: updated.hostUserId ?? state.party.hostUserId,
             totalPasses: updated.totalPasses,
             remainingSlots: updated.remainingSlots,
             guests: updated.guests,
@@ -266,6 +295,24 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
         state = state.copyWith(
           partyStartedEvent: event,
           party: state.party.copyWith(status: 'active'),
+        );
+      });
+      _hostChangedSub = repo.hostChangedEvents.listen((event) {
+        final currentUserId = state.party.userId;
+        final promotedToHost =
+            currentUserId != null &&
+            currentUserId.isNotEmpty &&
+            currentUserId == event.newHostUserId;
+        state = state.copyWith(
+          hostChangedEvent: event,
+          party: state.party.copyWith(
+            hostUserId: event.newHostUserId,
+            hostName: event.newHostName.isNotEmpty
+                ? event.newHostName
+                : state.party.hostName,
+            isHost: promotedToHost ? true : state.party.isHost,
+            hostOnline: true,
+          ),
         );
       });
       _playbackSyncSub = repo.playbackSyncEvents.listen((sync) {
@@ -296,7 +343,9 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
         partyId: lobby.partyId.isNotEmpty ? lobby.partyId : state.party.partyId,
         filmId: lobby.filmId.isNotEmpty ? lobby.filmId : state.party.filmId,
         status: lobby.status,
-        isHost: lobby.isHost,
+        userId: lobby.userId ?? state.party.userId,
+        isHost: state.party.isHost && lobby.isHost,
+        hostUserId: lobby.hostUserId ?? state.party.hostUserId,
         hostOnline: lobby.hostOnline,
         totalPasses: lobby.totalPasses,
         remainingSlots: lobby.remainingSlots,
@@ -317,6 +366,43 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
     }
   }
 
+  /// Applies a Watch Party guest lobby state returned by `POST /api/auth/verify-code`
+  /// (`type: "watch_party"`) and connects to the Socket.IO room.
+  Future<void> applyVerifiedGuestParty(WatchParty lobby) async {
+    state = state.copyWith(
+      party: lobby,
+      isSubmittingInvite: false,
+      inviteError: null,
+    );
+    if (lobby.partyId.isNotEmpty &&
+        (lobby.socketToken?.isNotEmpty ?? false)) {
+      await connectSocket(
+        partyId: lobby.partyId,
+        socketToken: lobby.socketToken!,
+      );
+    }
+  }
+
+  /// Updates the current viewer's `userId`, `isHost`, and `hostUserId` (e.g.
+  /// from `POST /api/playback/authorize` or `hostChanged`).
+  void syncViewerIdentity({
+    String? userId,
+    bool? isHost,
+    String? hostUserId,
+  }) {
+    state = state.copyWith(
+      party: state.party.copyWith(
+        userId: (userId != null && userId.isNotEmpty)
+            ? userId
+            : state.party.userId,
+        isHost: isHost ?? state.party.isHost,
+        hostUserId: (hostUserId != null && hostUserId.isNotEmpty)
+            ? hostUserId
+            : state.party.hostUserId,
+      ),
+    );
+  }
+
   /// Guest enters the wait lobby via `POST /api/parties/join-lobby`.
   Future<WatchParty?> joinGuestLobby(String inviteToken) async {
     state = state.copyWith(isSubmittingInvite: true, inviteError: null);
@@ -324,7 +410,7 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
       final repo = ref.read(partiesRepositoryProvider);
       final lobby = await repo.joinLobby(inviteToken: inviteToken);
       state = state.copyWith(
-        party: lobby.copyWith(isHost: false),
+        party: lobby,
         isSubmittingInvite: false,
       );
       if (lobby.partyId.isNotEmpty &&
@@ -495,64 +581,172 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
   }
 
   /// Removes an invited guest via `DELETE /api/parties/:partyId/invites` and frees the slot.
-  Future<void> removeGuestInvite(String email) async {
+  ///
+  /// Immediately removes the guest from the local list first, then calls the
+  /// endpoint. On success, shows a success toast; on failure, restores the
+  /// guest back into the list and shows an error toast.
+  Future<void> removeGuestInvite(String email, {String? ticketId}) async {
     final targetEmail = email.trim().toLowerCase();
     if (targetEmail.isEmpty) return;
 
     final previousGuests = state.party.guests;
+    final previousRemaining = state.party.remainingSlots;
     final filtered = previousGuests
         .where((g) => g.email.trim().toLowerCase() != targetEmail)
         .toList();
-    final nextRemaining = state.party.remainingSlots != null
-        ? state.party.remainingSlots! + 1
+    final nextRemaining = previousRemaining != null
+        ? previousRemaining + 1
         : null;
 
+    // 1. Immediately wipe out the invited guest from the UI list
     state = state.copyWith(
       party: state.party.copyWith(
         guests: filtered,
         remainingSlots: nextRemaining,
       ),
-      actionFeedbackMessage: 'Removed $email and freed guest pass slot.',
+      inviteError: null,
+      actionFeedbackMessage: null,
     );
 
-    final partyId = state.party.partyId;
-    if (partyId.isNotEmpty) {
-      try {
-        final updated = await ref
-            .read(partiesRepositoryProvider)
-            .removeInvite(partyId: partyId, email: targetEmail);
-        if (updated != null) {
+    try {
+      final repo = ref.read(partiesRepositoryProvider);
+      var partyId = state.party.partyId;
+      if (partyId.isEmpty && ticketId != null && ticketId.trim().isNotEmpty) {
+        final lobby = await repo.getLobby(ticketId: ticketId.trim());
+        partyId = lobby.partyId;
+        if (partyId.isNotEmpty) {
           state = state.copyWith(
-            party: state.party.copyWith(
-              guests: updated.guests,
-              remainingSlots: updated.remainingSlots,
-            ),
+            party: state.party.copyWith(partyId: partyId),
           );
         }
-      } catch (_) {
-        // Optimistic deletion stands if offline or in isolated tests.
       }
+
+      if (partyId.isEmpty) {
+        throw const FormatException(
+          'Could not resolve Watch Party ID to remove invite.',
+        );
+      }
+
+      final updated = await repo.removeInvite(
+        partyId: partyId,
+        email: targetEmail,
+      );
+      state = state.copyWith(
+        party: updated != null
+            ? state.party.copyWith(
+                guests: updated.guests,
+                remainingSlots: updated.remainingSlots,
+              )
+            : state.party,
+        actionFeedbackMessage: 'Removed $email and freed guest pass slot.',
+      );
+    } catch (e) {
+      // Restore the guest back to the list and surface the error toast
+      state = state.copyWith(
+        party: state.party.copyWith(
+          guests: previousGuests,
+          remainingSlots: previousRemaining,
+        ),
+        inviteError: e.toString(),
+      );
     }
   }
 
-  /// Resends an invite link via `POST /api/parties/:partyId/invites/resend`.
-  Future<void> resendGuestInvite(String email) async {
-    final targetEmail = email.trim().toLowerCase();
-    if (targetEmail.isEmpty) return;
+  /// Resends or edits-and-resends an invite link for [originalGuest].
+  ///
+  /// - If the email or name was edited by the host, removes the old invite
+  ///   (`DELETE /api/parties/:partyId/invites`) and sends the updated invite
+  ///   (`POST /api/parties/invites`).
+  /// - If unchanged, calls `POST /api/parties/:partyId/invites/resend`.
+  Future<void> resendOrUpdateGuestInvite({
+    required PartyGuest originalGuest,
+    required String newName,
+    required String newEmail,
+    String? ticketId,
+  }) async {
+    final trimmedName = newName.trim();
+    final trimmedEmail = newEmail.trim().toLowerCase();
+    final originalEmail = originalGuest.email.trim().toLowerCase();
+    final originalName = originalGuest.name.trim();
 
-    final partyId = state.party.partyId;
-    if (partyId.isNotEmpty) {
-      try {
-        await ref
-            .read(partiesRepositoryProvider)
-            .resendInvite(partyId: partyId, email: targetEmail);
-      } catch (_) {}
+    if (trimmedName.isEmpty) {
+      state = state.copyWith(
+        inviteError: 'Please enter the guest name.',
+        inviteSuccess: false,
+      );
+      return;
+    }
+    if (trimmedEmail.isEmpty || !trimmedEmail.contains('@')) {
+      state = state.copyWith(
+        inviteError: 'Please enter a valid email address.',
+        inviteSuccess: false,
+      );
+      return;
     }
 
     state = state.copyWith(
-      inviteSuccess: true,
-      actionFeedbackMessage: 'Magic link resent to $email!',
+      isSubmittingInvite: true,
+      inviteError: null,
+      actionFeedbackMessage: null,
     );
+
+    try {
+      final repo = ref.read(partiesRepositoryProvider);
+      var partyId = state.party.partyId;
+      if (partyId.isEmpty && ticketId != null && ticketId.trim().isNotEmpty) {
+        final lobby = await repo.getLobby(ticketId: ticketId.trim());
+        partyId = lobby.partyId;
+        if (partyId.isNotEmpty) {
+          state = state.copyWith(
+            party: state.party.copyWith(partyId: partyId),
+          );
+        }
+      }
+
+      if (partyId.isEmpty) {
+        throw const FormatException(
+          'Could not resolve Watch Party ID to resend invite.',
+        );
+      }
+
+      final detailsChanged =
+          trimmedEmail != originalEmail || trimmedName != originalName;
+
+      if (detailsChanged && ticketId != null && ticketId.trim().isNotEmpty) {
+        // Remove the previous guest entry to free the slot, then send the new invite
+        await repo.removeInvite(partyId: partyId, email: originalEmail);
+        final updated = await repo.sendInvites(
+          ticketId: ticketId.trim(),
+          guests: [(name: trimmedName, email: trimmedEmail)],
+        );
+        state = state.copyWith(
+          party: state.party.copyWith(
+            partyId: updated.partyId.isNotEmpty
+                ? updated.partyId
+                : state.party.partyId,
+            guests: updated.guests,
+            remainingSlots: updated.remainingSlots,
+            totalPasses: updated.totalPasses,
+          ),
+          isSubmittingInvite: false,
+          inviteSuccess: true,
+          actionFeedbackMessage: 'Magic link resent to $trimmedEmail!',
+        );
+      } else {
+        await repo.resendInvite(partyId: partyId, email: originalEmail);
+        state = state.copyWith(
+          isSubmittingInvite: false,
+          inviteSuccess: true,
+          actionFeedbackMessage: 'Magic link resent to $trimmedEmail!',
+        );
+      }
+    } catch (e) {
+      state = state.copyWith(
+        isSubmittingInvite: false,
+        inviteSuccess: false,
+        inviteError: e.toString(),
+      );
+    }
   }
 
   void clearInviteStatus() {
@@ -597,13 +791,61 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
     } catch (_) {}
   }
 
-  void _spawnFloatingMessage(String text) {
+  String? _resolveSenderUsername({
+    required String? rawUsername,
+    required String? senderUserId,
+  }) {
+    final trimmed = rawUsername?.trim();
+    if (trimmed != null &&
+        trimmed.isNotEmpty &&
+        trimmed.toLowerCase() != 'host') {
+      return trimmed;
+    }
+    final hostId = state.party.hostUserId;
+    if (senderUserId != null &&
+        senderUserId.isNotEmpty &&
+        hostId != null &&
+        hostId.isNotEmpty &&
+        senderUserId == hostId) {
+      return trimmed ?? 'Host';
+    }
+    // If the server sent "Host" for a guest sender, resolve from the party guest list
+    final guests = state.party.guests;
+    if (guests.length == 1 && guests.first.name.trim().isNotEmpty) {
+      return guests.first.name.trim();
+    }
+    final inLobbyGuests = guests
+        .where(
+          (g) =>
+              g.status == PartyGuestStatus.inLobby &&
+              g.name.trim().isNotEmpty,
+        )
+        .toList();
+    if (inLobbyGuests.length == 1) {
+      return inLobbyGuests.first.name.trim();
+    }
+    if (trimmed != null &&
+        trimmed.toLowerCase() == 'host' &&
+        senderUserId != null &&
+        senderUserId.isNotEmpty &&
+        hostId != null &&
+        hostId.isNotEmpty &&
+        senderUserId != hostId) {
+      return inLobbyGuests.isNotEmpty
+          ? inLobbyGuests.first.name.trim()
+          : 'Guest';
+    }
+    return trimmed;
+  }
+
+  void _spawnFloatingMessage(String text, {String? username}) {
     final now = DateTime.now();
     final randomOffset = (now.microsecond % 65) / 100.0 + 0.12; // 0.12 .. 0.77
 
     final floating = FloatingMessage(
       id: 'msg-${now.microsecondsSinceEpoch}',
       text: text,
+      username: username,
       xOffset: randomOffset,
       createdAt: now,
     );
@@ -635,13 +877,14 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
     _spawnFloatingReaction(trimmed);
   }
 
-  void _spawnFloatingReaction(String emoji) {
+  void _spawnFloatingReaction(String emoji, {String? username}) {
     final now = DateTime.now();
     final randomOffset = (now.microsecond % 80) / 100.0 + 0.1; // 0.1 .. 0.9
 
     final reaction = FloatingReaction(
       id: 'rx-${now.microsecondsSinceEpoch}',
       emoji: emoji,
+      username: username,
       xOffset: randomOffset,
       createdAt: now,
     );
@@ -699,9 +942,25 @@ class WatchPartyNotifier extends Notifier<WatchPartyState> {
         : state.party.partyId;
     if (targetId.isEmpty) return;
     try {
-      final sync = await ref
+      final rawSync = await ref
           .read(partiesRepositoryProvider)
           .getPartySyncState(targetId);
+      var sync = rawSync;
+      // If the host's Redis timestamp advanced since the last poll while we
+      // thought the host was paused, the host has resumed playing.
+      if (sync.isPaused &&
+          _lastPolledSyncTimestamp != null &&
+          sync.currentTimeSeconds > _lastPolledSyncTimestamp! + 0.5) {
+        sync = PartyPlaybackSync(
+          currentTimeSeconds: sync.currentTimeSeconds,
+          isPaused: false,
+          action: 'play',
+          receivedAt: sync.receivedAt,
+        );
+      }
+      if (sync.currentTimeSeconds > 0) {
+        _lastPolledSyncTimestamp = sync.currentTimeSeconds;
+      }
       state = state.copyWith(
         hostPlaybackSync: sync,
         isPaused: sync.isPaused,

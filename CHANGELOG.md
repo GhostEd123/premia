@@ -9,9 +9,129 @@ All notable changes to the Premia project will be documented in this file.
 
 ---
 
+## [30/11/26] - 2026-11-30
+
+### 1. Restore Strict Host-Only Pause/Play Controls, Fix Guest Username Resolution & Lock Guest Timestamp to Host
+- **What Was Added / Modified:**
+  - **Strict Guest vs Host Role Detection (`player_screen.dart`, `lobby_screen.dart`, `playback_repository_impl.dart`, `parties_repository_impl.dart`, `watch_party_notifier.dart`):**
+    - Fixed `PlaybackAuthorizationDto.fromJson` to default `isHost` to `!request.isGuest` (instead of unconditionally defaulting to `true` when the backend omits `isHost` on guest playback authorization).
+    - Removed the auto-promotion block in `PlayerScreen._startPlayback` that was setting `_promotedToHost = true` whenever `auth.isHost` defaulted to `true`, and restored `_isGuest` to check `widget.inviteToken`, `session.inviteToken`, and `!session.isHost` first so guests never see active Pause/Play/Seek controls unless an explicit `hostChanged` Socket.IO event promotes their `userId`.
+    - Fixed `LobbyScreen` `isHost` check back to `(session?.isHost ?? true) && party.isHost` and preserved `state.party.isHost` in `WatchPartyNotifier.fetchLobby` so guests are never flipped to `isHost: true` when `GET /api/parties/lobby` omits `isHost`.
+  - **Guest Username Resolution on Quick Messages & Reactions (`parties_repository_impl.dart`, `watch_party_notifier.dart`):**
+    - Passed `userId` alongside `username` on `incomingQuickMessages` and `incomingReactions`, and added `_resolveSenderUsername` in `WatchPartyNotifier` so if the backend emits `"username": "Host"` for a guest message/reaction (`senderUserId != hostUserId`), it resolves the guest's real name from `state.party.guests`.
+  - **Guest Timestamp Locked to Host (Never Ahead of Host) (`player_screen.dart`):**
+    - Stopped adding `setupLag` to the guest's initial seek position in `_startPlayback` (which was pushing guests several seconds ahead of the host), triggered an immediate `pollSync` upon guest playback start, increased the host `timeUpdate` broadcast frequency to every 2 seconds, and tightened `_applyHostPlaybackSync` to snap the guest back whenever the guest is more than `700ms` ahead of the host's timestamp.
+- **Explanation:**
+  - Fixes the regression where guests were mistakenly treated as hosts (exposing Pause/Play controls), resolves guest usernames when the socket payload defaults `username` to `"Host"`, and keeps guests strictly at the host's playback timestamp without running ahead.
+- **General Project Impact:**
+  - Restores strict host-only playback control and accurate watch party synchronization.
+
+---
+
+### 2. Fix Swipeable Guest Card Hit-Testing, Resend Pre-Fill ("Resend Magic Link") & Optimistic Delete with Rollback Toast
+- **What Was Added / Modified:**
+  - `lib/features/parties/presentation/host_party_screen.dart`:
+    - Fixed `_SwipeableGuestCard` hit-testing by moving `Transform.translate(offset: Offset(-_dragOffset, 0))` outside the foreground row's `GestureDetector` (previously `AnimatedContainer.transform` only shifted the painted pixels while leaving the `GestureDetector`'s hit box covering the full width, which intercepted taps meant for the revealed **Resend** and **Delete** buttons).
+    - Updated **Resend** action (`_startResendEdit`) to populate the **Guest Name** and **Email** text fields with the selected guest's details, focus the input, and change the primary button label from **`"Send Magic Link"`** to **`"Resend Magic Link"`** (remaining enabled even when passes are full, with a `"Cancel edit"` option).
+  - `lib/features/parties/application/watch_party_notifier.dart`:
+    - Updated `removeGuestInvite(email, {ticketId})` to immediately remove the guest from `state.party.guests` before any network call, then call `DELETE /api/parties/:partyId/invites`: showing a success toast when the endpoint succeeds, or restoring the guest back to the list and showing an error toast if the endpoint fails.
+    - Added `resendOrUpdateGuestInvite` so tapping **`"Resend Magic Link"`** either calls `POST /api/parties/:partyId/invites/resend` (if details are unchanged) or replaces the old invite (`DELETE` + `POST /api/parties/invites`) if the host edited the guest's name or email.
+- **Explanation:**
+  - Fixes the underlying hit-test bug that prevented taps on the revealed Resend and Delete buttons from firing, implements the form pre-fill + `"Resend Magic Link"` button workflow for resending/editing an invite, and ensures Delete immediately removes the guest from the list with rollback on error.
+- **General Project Impact:**
+  - Makes Watch Party guest management responsive, editable, and resilient to network failures.
+
+---
+
+### 2. Reset Ticket Session & Route to Marquee ("Get a Ticket") When Leaving the Stream
+- **What Was Added / Modified:**
+  - `lib/features/playback/presentation/player_screen.dart`:
+    - Updated `_confirmExit()` so when the user confirms tapping **"Leave"** while streaming, it calls `_closeAfterPremiereEnded()` (which resets the watch party session, clears the authenticated ticket session via `authNotifier.signOut()`, and routes directly to `RoutePaths.marquee`).
+- **Explanation:**
+  - Ensures that leaving an active premiere stream clears the single-viewing session and redirects the user to the Marquee screen showing the ticket purchase state (`Get a Ticket`) instead of `Start Premier` / `Go to Lobby`.
+- **General Project Impact:**
+  - Unifies the post-stream exit behavior across both natural stream completion and manual user exit.
+
+---
+
+### 2. Update Marquee & Upcoming Pass Prompt Copy ("Enter the code from your email") and Font Size
+- **What Was Added / Modified:**
+  - `lib/features/films/presentation/marquee_screen.dart` & `lib/features/films/presentation/upcoming_film_screen.dart`:
+    - Updated `_HavePassLink` text from `"Already have a pass? Open the Link in your email."` to **`"Already have a pass? Enter the code from your email."`** (with `"code"` underlined and bolded in white).
+    - Increased the font size from `13` to `15` and made the entire text line tappable to navigate to `RoutePaths.enterLink`.
+- **Explanation:**
+  - Improves legibility and aligns the Marquee call-to-action with the new default code verification flow.
+- **General Project Impact:**
+  - Guides returning ticket holders and watch party guests directly to enter their emailed access code.
+
+---
+
+### 2. Watch Party Host Transfer (`hostChanged`), Username on Floating Reactions & Code/Link Ticket Verification (`POST /api/auth/verify-code`)
+- **What Was Added / Modified:**
+  - **Host Transfer (`hostChanged`) & Identity Fields (`userId`, `isHost`, `hostUserId`):**
+    - Updated `PlaybackAuthorization`, `PlaybackAuthorizationDto`, `WatchParty`, and `WatchPartyDto` to parse `userId`, `isHost`, and `hostUserId` from `POST /api/playback/authorize`, `POST /api/parties/join-lobby`, and `GET /api/parties/lobby`.
+    - Added `HostChangedEvent` (`{ partyId, newHostUserId, newHostName, previousHostUserId }`) and Socket.IO listener for `hostChanged` in `PartiesRepositoryImpl` (`hostChangedEvents` stream) and `WatchPartyNotifier`.
+    - Updated `PlayerScreen` and `LobbyScreen` to listen for `hostChangedEvent`: when `newHostUserId == currentUserId`, the client flips local `isHost = true` (`_promotedToHost = true`, `authNotifier.promoteToHost(true)`), cancels the guest sync poller, unlocks host transport controls, and immediately starts emitting `timeUpdate` and `videoAction` as the new host.
+  - **Username on Floating Reactions (`receiveReaction`):**
+    - Updated `PartiesRepository.incomingReactions` and `PartiesRepositoryImpl` to extract `username` from `receiveReaction` events.
+    - Added `username` to `FloatingReaction` in `WatchPartyNotifier` and rendered a compact username badge directly beneath the floating emoji in `_FloatingReactionItem` (`watch_party_overlay.dart`).
+  - **Ticket & Watch Party Code Verification (`POST /api/auth/verify-code`) & "Use Link" / "Use Code" Toggle (`EnterLinkScreen`):**
+    - Added `VerifyCodeResult`, `VerifyCodeResultDto`, `AuthRepository.verifyCode(String code)`, `VerifyCode` use case, and `AuthNotifier.verifyCode(String code)` calling `POST /api/auth/verify-code` with `{ "code": "K7M9-4P2W" }`.
+    - Handled both `type == "ticket"` (sets `accessToken` Bearer header, stores ticket session, routes to `RoutePaths.marquee`) and `type == "watch_party"` (sets `accessToken` Bearer header, stores guest session with `inviteToken`, `socketToken`, `partyId`, `userId`, `guests`, `film`, connects Socket.IO, and routes to `RoutePaths.lobby`).
+    - Updated `EnterLinkScreen` to default to **Code** input mode (`hintText: 'K7M9-4P2W'`) with a **"Use Link" / "Use Code"** toggle button positioned at the top-right above the `TextField`.
+- **Explanation:**
+  - Enables seamless host handoff when the original host leaves a watch party, attributes floating emoji reactions to the sender's username, and allows both ticket buyers and watch party guests to verify access using a short alphanumeric code by default (or toggle to a magic link).
+- **General Project Impact:**
+  - Keeps watch party streams running uninterrupted even if the initial host disconnects and streamlines mobile ticket/guest verification without requiring users to copy full URLs.
+
+---
+
+## [27/11/26] - 2026-11-27
+
+### 1. Guest List Delete/Resend Endpoints, Trailer Calendar Action, Floating Message Username, 3-Pause Limit Disable, Remove "Jump to Live", Host Resume Sync & Guest "Invite Ended" Close Action
+- **What Was Added / Modified:**
+  - **Guest List Delete & Resend Endpoints (`lib/features/parties/application/watch_party_notifier.dart`, `lib/features/parties/presentation/host_party_screen.dart`):**
+    - Updated `removeGuestInvite(email, {ticketId})` and `resendGuestInvite(email, {ticketId})` to automatically resolve `partyId` via `fetchLobby(ticketId: ticketId)` if `state.party.partyId` is empty, call `DELETE /api/parties/:partyId/invites` and `POST /api/parties/:partyId/invites/resend`, and surface any server error via `inviteError` (reverting optimistic deletion on failure) instead of silently swallowing errors.
+  - **Trailer Screen "Add to Calendar" (`lib/features/films/presentation/film_details_sheet.dart`):**
+    - Connected the `"Add to Calendar"` button on `FilmDetailsSheet` to `CalendarLauncher.addPremiereToCalendar(...)` so tapping it opens the user's calendar pre-populated with the movie title, description, and premiere schedule.
+  - **Username on Floating Quick Messages (`lib/features/parties/domain/parties_repository.dart`, `lib/features/parties/data/parties_repository_impl.dart`, `lib/features/parties/application/watch_party_notifier.dart`, `lib/features/parties/presentation/widgets/watch_party_overlay.dart`):**
+    - Extracted `username` from the `receiveQuickMessage` Socket.IO payload (`{type: quick_message, userId: ..., username: ..., text: ..., timestamp: ...}`), stored it on `FloatingMessage.username`, and rendered the sender's username above the message text inside `_FloatingMessageItem`.
+  - **Disable Pause Button at `0` Pauses Left & Remove "Jump to Live" (`lib/features/playback/presentation/player_screen.dart`):**
+    - Disabled the pause `IconButton` (`onPressed: canTogglePlay ? widget.onTogglePlay : null`, dimmed icon color) and blocked `_togglePlay()` once `pausesRemaining <= 0` while the stream is playing.
+    - Removed the `"Jump to Live"` button from `_Controls` on `PlayerScreen`.
+  - **Host Resume Sync on Guest End (`lib/features/parties/data/parties_repository_impl.dart`, `lib/features/parties/application/watch_party_notifier.dart`, `lib/features/playback/presentation/player_screen.dart`):**
+    - Emits `videoAction: play`, `videoAction: resume`, and `timeUpdate` when the host resumes playback.
+    - Updated `syncTimestamp` handling in `PartiesRepositoryImpl` and `pollSync` in `WatchPartyNotifier` so receiving advancing `syncTimestamp` heartbeats or advancing Redis `/sync` timestamps automatically clears `_lastKnownHostPaused = false` and resumes the guest's video player immediately.
+  - **Guest "Invite Ended" Close Button (`lib/features/playback/presentation/player_screen.dart`, `lib/features/auth/presentation/enter_link_screen.dart`):**
+    - Updated `_Phase.error` on `PlayerScreen` so when a watch party guest encounters an `"Invite ended"` / `"expired"` error, the primary CTA button is **`"Close"`** and routes the user back to `RoutePaths.marquee` (clearing the ended session).
+    - Added a **`"Close"`** button on `EnterLinkScreen` when a guest invite link fails with an ended/expired error so the guest can return directly to the Marquee screen.
+- **Explanation:**
+  - Addresses all 7 Watch Party, Trailer Calendar, Floating Chat Username, Player Controls, Host Resume Sync, and Guest Error Navigation items.
+- **General Project Impact:**
+  - Improves end-to-end reliability and UX across guest management, trailer actions, watch party chat attribution, playback pause limits, host-to-guest resume synchronization, and error recovery.
+
+---
+
 ## [26/11/26] - 2026-11-26
 
-### 1. Native Calendar Event Launcher for Upcoming & Live Premieres
+### 1. Remove Native Flutter Logo Launch Screen & Display Custom Premia Splash Immediately on Launch
+- **What Was Added / Modified:**
+  - `android/app/src/main/res/drawable/transparent_splash_icon.xml` **(NEW)**, `android/app/src/main/res/values-v31/styles.xml` **(NEW)**, & `android/app/src/main/res/values-night-v31/styles.xml` **(NEW)**:
+    - Configured Android 12+ (`API 31+`) `android:windowSplashScreenAnimatedIcon` to `@drawable/transparent_splash_icon` and `android:windowSplashScreenBackground` to `@android:color/black`, eliminating the centered default Flutter launcher icon on app launch.
+  - `android/app/src/main/res/drawable/splash_screen.png` **(NEW)**, `android/app/src/main/res/drawable/launch_background.xml`, `android/app/src/main/res/drawable-v21/launch_background.xml`, `android/app/src/main/res/values/styles.xml`, & `android/app/src/main/res/values-night/styles.xml`:
+    - Embedded the custom Premia splash artwork (`@drawable/splash_screen`) directly into `@drawable/launch_background` for both `LaunchTheme` and `NormalTheme` so the native Android window immediately displays the custom splash screen while the Flutter engine initializes.
+  - `ios/Runner/Assets.xcassets/LaunchImage.imageset/` & `ios/Runner/Base.lproj/LaunchScreen.storyboard`:
+    - Replaced the placeholder iOS `LaunchImage` with `splash_screen.png` and pinned the `UIImageView` full-screen (`scaleAspectFill`) over a black background in `LaunchScreen.storyboard`.
+  - `lib/features/splash/presentation/splash_screen.dart`:
+    - Changed `_fadeAnimation` to start at `1.0` (instead of fading in from `0.0` black) with `gaplessPlayback: true` so the handoff from the native launch screen to the animated Flutter `SplashScreen` is completely seamless with zero black flash.
+- **Explanation:**
+  - Removes the Android 12+ system splash screen's centered Flutter logo and eliminates the initial black gap before `SplashScreen` mounts so the custom Premia splash screen is the very first visual shown upon app launch.
+- **General Project Impact:**
+  - Delivers a seamless native-to-Flutter launch experience on both Android and iOS without any intermediate Flutter logo or black screen flash.
+
+---
+
+### 2. Native Calendar Event Launcher for Upcoming & Live Premieres
 - **What Was Added / Modified:**
   - `lib/core/utils/calendar_launcher.dart` **(NEW)**:
     - Created `CalendarLauncher.addPremiereToCalendar` (accepting `num? durationMinutes` to match `Film.durationMinutes`) which computes the event start and end time:

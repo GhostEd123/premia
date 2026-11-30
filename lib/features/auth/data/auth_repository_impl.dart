@@ -22,6 +22,20 @@ class AuthRepositoryImpl implements AuthRepository {
   }
 
   @override
+  Future<VerifyCodeResult> verifyCode(String code) async {
+    final raw = await _http.post(
+      '/auth/verify-code',
+      body: {'code': code.trim().toUpperCase()},
+    );
+    final result = VerifyCodeResultDto.fromJson(JsonUtils.asMap(raw)).toEntity();
+    final accessToken = result.session.accessToken;
+    if (accessToken != null && accessToken.isNotEmpty) {
+      _http.setBearerToken(accessToken);
+    }
+    return result;
+  }
+
+  @override
   Future<String> resendMagicLink({
     required String email,
     required String filmId,

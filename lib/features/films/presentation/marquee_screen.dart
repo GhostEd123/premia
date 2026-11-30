@@ -517,33 +517,32 @@ class _HavePassLink extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.only(top: 14),
       child: Center(
-        child: Text.rich(
-          TextSpan(
-            style: const TextStyle(
-              fontSize: 13,
-              color: AppColors.textSecondary,
-            ),
-            children: [
-              const TextSpan(text: 'Already have a pass? Open the '),
-              WidgetSpan(
-                alignment: PlaceholderAlignment.baseline,
-                baseline: TextBaseline.alphabetic,
-                child: GestureDetector(
-                  onTap: () => context.push(RoutePaths.enterLink),
-                  child: const Text(
-                    'Link',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: Colors.white,
-                      decoration: TextDecoration.underline,
-                    ),
+        child: GestureDetector(
+          onTap: () => context.push(RoutePaths.enterLink),
+          child: const Text.rich(
+            TextSpan(
+              style: TextStyle(
+                fontSize: 15,
+                color: AppColors.textSecondary,
+                height: 1.4,
+              ),
+              children: [
+                TextSpan(text: 'Already have a pass? Enter the '),
+                TextSpan(
+                  text: 'code',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                    decoration: TextDecoration.underline,
                   ),
                 ),
-              ),
-              const TextSpan(text: ' in your email.'),
-            ],
+                TextSpan(text: ' from your email.'),
+              ],
+            ),
+            textAlign: TextAlign.center,
           ),
         ),
       ),

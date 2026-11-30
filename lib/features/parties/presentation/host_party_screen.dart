@@ -21,6 +21,8 @@ class HostPartyScreen extends ConsumerStatefulWidget {
 class _HostPartyScreenState extends ConsumerState<HostPartyScreen> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
+  final FocusNode _nameFocusNode = FocusNode();
+  PartyGuest? _resendingGuest;
   OverlayEntry? _toastEntry;
   Timer? _toastTimer;
 
@@ -45,6 +47,7 @@ class _HostPartyScreenState extends ConsumerState<HostPartyScreen> {
   @override
   void dispose() {
     _removeTopToast();
+    _nameFocusNode.dispose();
     _nameController.dispose();
     _emailController.dispose();
     super.dispose();
@@ -82,9 +85,30 @@ class _HostPartyScreenState extends ConsumerState<HostPartyScreen> {
     _toastTimer = Timer(duration, _removeTopToast);
   }
 
+  void _startResendEdit(PartyGuest guest) {
+    setState(() {
+      _resendingGuest = guest;
+      _nameController.text = guest.name;
+      _emailController.text = guest.email;
+    });
+    _nameFocusNode.requestFocus();
+  }
+
   void _submitInvite() {
     final ticketId =
         ref.read(authNotifierProvider).magicLinkSession?.claimedTicketId;
+    final editingGuest = _resendingGuest;
+    if (editingGuest != null) {
+      ref
+          .read(watchPartyNotifierProvider.notifier)
+          .resendOrUpdateGuestInvite(
+            originalGuest: editingGuest,
+            newName: _nameController.text,
+            newEmail: _emailController.text,
+            ticketId: ticketId,
+          );
+      return;
+    }
     ref.read(watchPartyNotifierProvider.notifier).inviteGuest(
           name: _nameController.text,
           email: _emailController.text,
@@ -109,6 +133,7 @@ class _HostPartyScreenState extends ConsumerState<HostPartyScreen> {
 
     ref.listen(watchPartyNotifierProvider, (prev, next) {
       if (next.inviteSuccess && prev?.inviteSuccess != true) {
+        setState(() => _resendingGuest = null);
         _nameController.clear();
         _emailController.clear();
         final feedback =
@@ -140,6 +165,9 @@ class _HostPartyScreenState extends ConsumerState<HostPartyScreen> {
         );
       }
     });
+
+    final isResendMode = _resendingGuest != null;
+    final canSubmit = isResendMode || party.hasPassesRemaining;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -173,17 +201,41 @@ class _HostPartyScreenState extends ConsumerState<HostPartyScreen> {
             ),
             const SizedBox(height: 24),
             // --- Form Inputs ---
-            const Text(
-              'Guest Name',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textPrimary,
-              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Guest Name',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                if (isResendMode)
+                  GestureDetector(
+                    onTap: () {
+                      setState(() {
+                        _resendingGuest = null;
+                        _nameController.clear();
+                        _emailController.clear();
+                      });
+                    },
+                    child: const Text(
+                      'Cancel edit',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.primary,
+                      ),
+                    ),
+                  ),
+              ],
             ),
             const SizedBox(height: 8),
             TextField(
               controller: _nameController,
+              focusNode: _nameFocusNode,
               decoration: const InputDecoration(
                 hintText: 'John Doe',
               ),
@@ -208,15 +260,15 @@ class _HostPartyScreenState extends ConsumerState<HostPartyScreen> {
             const SizedBox(height: 20),
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: party.hasPassesRemaining
+              onTap: canSubmit
                   ? null
                   : () => _showMaxInvitesReachedSnackbar(party.totalPasses),
               child: IgnorePointer(
-                ignoring: !party.hasPassesRemaining,
+                ignoring: !canSubmit,
                 child: AppButton(
-                  label: 'Send Magic Link',
+                  label: isResendMode ? 'Resend Magic Link' : 'Send Magic Link',
                   isLoading: partyState.isSubmittingInvite,
-                  onPressed: party.hasPassesRemaining ? _submitInvite : null,
+                  onPressed: canSubmit ? _submitInvite : null,
                 ),
               ),
             ),
@@ -264,12 +316,28 @@ class _HostPartyScreenState extends ConsumerState<HostPartyScreen> {
                       _SwipeableGuestCard(
                         key: ValueKey(party.guests[i].email),
                         guest: party.guests[i],
-                        onResend: () => ref
-                            .read(watchPartyNotifierProvider.notifier)
-                            .resendGuestInvite(party.guests[i].email),
-                        onDelete: () => ref
-                            .read(watchPartyNotifierProvider.notifier)
-                            .removeGuestInvite(party.guests[i].email),
+                        onResend: () => _startResendEdit(party.guests[i]),
+                        onDelete: () {
+                          final deletedEmail = party.guests[i].email;
+                          if (_resendingGuest?.email.toLowerCase() ==
+                              deletedEmail.toLowerCase()) {
+                            setState(() {
+                              _resendingGuest = null;
+                              _nameController.clear();
+                              _emailController.clear();
+                            });
+                          }
+                          final ticketId = ref
+                              .read(authNotifierProvider)
+                              .magicLinkSession
+                              ?.claimedTicketId;
+                          ref
+                              .read(watchPartyNotifierProvider.notifier)
+                              .removeGuestInvite(
+                                deletedEmail,
+                                ticketId: ticketId,
+                              );
+                        },
                       ),
                     ],
                   ],
@@ -417,19 +485,18 @@ class _SwipeableGuestCardState extends State<_SwipeableGuestCard> {
             ],
           ),
         ),
-        // --- Foreground Guest Row ---
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _toggleSlide,
-          onHorizontalDragUpdate: _onHorizontalDragUpdate,
-          onHorizontalDragEnd: _onHorizontalDragEnd,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOut,
-            transform: Matrix4.translationValues(-_dragOffset, 0, 0),
-            color: AppColors.surface,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            child: Row(
+        // --- Foreground Guest Row (Transform.translate shifts both paint and hit box) ---
+        Transform.translate(
+          offset: Offset(-_dragOffset, 0),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _toggleSlide,
+            onHorizontalDragUpdate: _onHorizontalDragUpdate,
+            onHorizontalDragEnd: _onHorizontalDragEnd,
+            child: Container(
+              color: AppColors.surface,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Row(
               children: [
                 Expanded(
                   child: Column(
@@ -501,6 +568,7 @@ class _SwipeableGuestCardState extends State<_SwipeableGuestCard> {
               ],
             ),
           ),
+        ),
         ),
       ],
     );

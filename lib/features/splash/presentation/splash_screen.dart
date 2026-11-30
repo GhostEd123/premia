@@ -52,18 +52,19 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     //    requests during the user's first action already have it cached.
     _prewarmServices();
 
-    // 2. Entrance animation: fade-in and subtle cinematic camera dolly.
+    // 2. Entrance animation: start fully visible (`opacity: 1.0`) so there is
+    //    no black flash between the native launch window and Flutter's first frame,
+    //    with a subtle cinematic camera dolly.
     _entranceController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1600),
+      duration: const Duration(milliseconds: 1400),
     );
 
-    _fadeAnimation = CurvedAnimation(
-      parent: _entranceController,
-      curve: const Interval(0.0, 0.7, curve: Curves.easeIn),
+    _fadeAnimation = Tween<double>(begin: 1.0, end: 1.0).animate(
+      _entranceController,
     );
 
-    _scaleAnimation = Tween<double>(begin: 1.06, end: 1.0).animate(
+    _scaleAnimation = Tween<double>(begin: 1.03, end: 1.0).animate(
       CurvedAnimation(
         parent: _entranceController,
         curve: Curves.easeOutCubic,
@@ -174,6 +175,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                       'assets/images/splash_screen.png',
                       fit: BoxFit.cover,
                       alignment: Alignment.center,
+                      gaplessPlayback: true,
                     ),
 
                     // Atmospheric crimson projector glow

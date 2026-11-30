@@ -57,11 +57,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   bool _controlsVisible = true;
   bool _chatVisible = false;
   bool _isLocked = false;
+  bool _promotedToHost = false;
+
+  String? get _currentUserId {
+    final authUserId = ref.read(playbackNotifierProvider).authorization?.userId;
+    if (authUserId != null && authUserId.isNotEmpty) return authUserId;
+    final partyUserId = ref.read(watchPartyNotifierProvider).party.userId;
+    if (partyUserId != null && partyUserId.isNotEmpty) return partyUserId;
+    return ref.read(authNotifierProvider).magicLinkSession?.userId;
+  }
 
   bool get _isGuest {
+    if (_promotedToHost) return false;
     final session = ref.read(authNotifierProvider).magicLinkSession;
-    return (widget.inviteToken?.isNotEmpty ?? false) ||
-        (session != null && !session.isHost);
+    if ((widget.inviteToken?.isNotEmpty ?? false) ||
+        (session?.inviteToken?.isNotEmpty ?? false) ||
+        (session != null && !session.isHost)) {
+      return true;
+    }
+    final party = ref.read(watchPartyNotifierProvider).party;
+    if (!party.isHost) {
+      return true;
+    }
+    return false;
   }
 
   @override
@@ -151,6 +169,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
 
     final partyState = ref.read(watchPartyNotifierProvider);
+    final session = ref.read(authNotifierProvider).magicLinkSession;
+    final isInviteGuest =
+        (widget.inviteToken?.isNotEmpty ?? false) ||
+        (session?.inviteToken?.isNotEmpty ?? false) ||
+        (session != null && !session.isHost);
+    ref.read(watchPartyNotifierProvider.notifier).syncViewerIdentity(
+          userId: auth.userId,
+          isHost: isInviteGuest ? false : auth.isHost,
+          hostUserId: auth.hostUserId,
+        );
     final effectivePartyId = (auth.partyId?.isNotEmpty ?? false)
         ? auth.partyId!
         : partyState.party.partyId;
@@ -171,9 +199,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     try {
       await controller.initialize();
       final videoDuration = controller.value.duration;
-      // Compensate for the time spent requesting authorization and initializing
-      // the HLS manifest so a joining viewer doesn't start behind the live edge.
-      final setupLag = _authorizeStartedAt != null
+      // Guests follow the host's exact timestamp (without adding local setupLag,
+      // which would push the guest ahead of the host).
+      final setupLag = (!_isGuest && _authorizeStartedAt != null)
           ? DateTime.now().difference(_authorizeStartedAt!)
           : Duration.zero;
       final compensatedPosition = auth.seekPosition + setupLag;
@@ -236,10 +264,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _scheduleHide();
 
       // If this user is the host of a watch party, broadcast periodic `timeUpdate`
-      // heartbeats every 3 seconds so guests stay locked to the host's time & pause state.
+      // heartbeats every 2 seconds so guests stay locked to the host's time & pause state.
       if (!_isGuest && (auth.isWatchParty || effectivePartyId.isNotEmpty)) {
         _startHostSyncBroadcaster();
       } else if (_isGuest && effectivePartyId.isNotEmpty) {
+        // Immediately fetch the host's current Redis timestamp upon entering
+        unawaited(
+          ref
+              .read(watchPartyNotifierProvider.notifier)
+              .pollSync(partyId: effectivePartyId),
+        );
         _startGuestSyncPoller(effectivePartyId);
       }
     } catch (e, st) {
@@ -302,7 +336,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _startHostSyncBroadcaster() {
     _hostSyncTimer?.cancel();
     _broadcastHostState(action: 'sync');
-    _hostSyncTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    _hostSyncTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (!mounted || _phase != _Phase.playing) return;
       _broadcastHostState(action: 'sync');
     });
@@ -310,14 +344,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _startGuestSyncPoller(String partyId) {
     _guestSyncPollTimer?.cancel();
-    _guestSyncPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    _guestSyncPollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       if (!mounted || _phase != _Phase.playing || !_isGuest) return;
       final lastSync = ref.read(watchPartyNotifierProvider).hostPlaybackSync;
-      // Only poll REST `/parties/:partyId/sync` if we haven't received a real-time
-      // Socket.IO `syncVideo` / `syncTimestamp` event within the last 6 seconds.
+      // Poll REST `/parties/:partyId/sync` if we haven't received a real-time
+      // Socket.IO `syncVideo` / `syncTimestamp` event within the last 4 seconds.
       if (lastSync == null ||
           DateTime.now().difference(lastSync.receivedAt) >
-              const Duration(seconds: 6)) {
+              const Duration(seconds: 4)) {
         ref.read(watchPartyNotifierProvider.notifier).pollSync(partyId: partyId);
       }
     });
@@ -369,14 +403,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           );
         }
         final currentPos = c.value.position;
-        final driftMs = (currentPos - target).inMilliseconds.abs();
-        // On explicit host action (pause / play / seek) snap if > 600ms off;
-        // on periodic `syncTimestamp` heartbeats, only seek if drift > 3000ms
-        // so HLS doesn't repeatedly seek back to the same 2-4s keyframe!
-        final thresholdMs = (isExplicitHostAction || hostPausedChanged)
-            ? 600
-            : 3000;
-        if (driftMs > thresholdMs) {
+        final signedDiffMs = (currentPos - target).inMilliseconds;
+        final driftMs = signedDiffMs.abs();
+        // If the guest is ahead of the host by > 700ms, or behind by > 1400ms,
+        // or on any explicit host pause/play/seek action (> 400ms), snap to the
+        // host's exact timestamp so the guest is never ahead of the host.
+        final shouldSnap =
+            (isExplicitHostAction || hostPausedChanged)
+                ? driftMs > 400
+                : (signedDiffMs > 700 || driftMs > 1400);
+        if (shouldSnap) {
           await c.seekTo(target);
         }
       }
@@ -390,7 +426,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           await c.play();
         }
       }
-      if (hostPausedChanged && mounted) {
+      if ((hostPausedChanged || isExplicitHostAction) && mounted) {
         setState(() {});
       }
     } finally {
@@ -414,6 +450,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (c == null) return;
     if (c.value.isPlaying) {
       final partyState = ref.read(watchPartyNotifierProvider);
+      if (partyState.pausesRemaining <= 0) {
+        return;
+      }
       PausePremiereDialog.show(
         context,
         pausesRemaining: partyState.pausesRemaining,
@@ -426,7 +465,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       );
     } else {
       ref.read(watchPartyNotifierProvider.notifier).resume();
-      c.play().then((_) => _broadcastHostState(action: 'play'));
+      c.play().then((_) {
+        _broadcastHostState(action: 'play');
+      });
     }
     _scheduleHide();
   }
@@ -474,11 +515,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       ),
     );
     if ((leave ?? false) && mounted) {
-      if (!_isGuest) {
-        _broadcastHostState(action: 'pause');
-        ref.read(watchPartyNotifierProvider.notifier).disconnectSocket();
-      }
-      context.pop();
+      await _closeAfterPremiereEnded();
     }
   }
 
@@ -539,6 +576,36 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       },
     );
 
+    // Listen for `hostChanged` ({ partyId, newHostUserId, newHostName, previousHostUserId }).
+    // If `newHostUserId == currentUserId`, flip local `isHost = true` and start
+    // emitting `timeUpdate` / `videoAction`.
+    ref.listen(
+      watchPartyNotifierProvider.select((s) => s.hostChangedEvent),
+      (prev, next) {
+        if (next != null && next != prev && mounted) {
+          final myUserId = _currentUserId;
+          if (myUserId != null &&
+              myUserId.isNotEmpty &&
+              next.newHostUserId == myUserId) {
+            setState(() {
+              _promotedToHost = true;
+              _isHostPaused = false;
+            });
+            _guestSyncPollTimer?.cancel();
+            ref.read(authNotifierProvider.notifier).promoteToHost(true);
+            ref
+                .read(watchPartyNotifierProvider.notifier)
+                .syncViewerIdentity(
+                  userId: myUserId,
+                  isHost: true,
+                  hostUserId: next.newHostUserId,
+                );
+            _startHostSyncBroadcaster();
+          }
+        }
+      },
+    );
+
     final captured = ref.watch(playbackNotifierProvider).isScreenCaptured;
 
     return PopScope(
@@ -551,13 +618,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         body: switch (_phase) {
           _Phase.authorizing || _Phase.loading => const _Spinner(),
           _Phase.waitingForHost => _WaitingForHostDialog(
-            onClose: () => context.pop(),
+            onClose: () {
+              if (context.canPop()) {
+                context.pop();
+              } else {
+                context.go(RoutePaths.marquee);
+              }
+            },
           ),
           _Phase.error => _MessageView(
             message: _errorMessage ?? 'Something went wrong.',
-            primaryLabel: 'Try again',
-            onPrimary: _authorize,
-            onClose: () => context.pop(),
+            primaryLabel: (_isGuest ||
+                    (_errorMessage?.toLowerCase().contains('ended') ?? false) ||
+                    (_errorMessage?.toLowerCase().contains('expired') ?? false))
+                ? 'Close'
+                : 'Try again',
+            onPrimary: (_isGuest ||
+                    (_errorMessage?.toLowerCase().contains('ended') ?? false) ||
+                    (_errorMessage?.toLowerCase().contains('expired') ?? false))
+                ? _closeAfterPremiereEnded
+                : _authorize,
+            onClose: _closeAfterPremiereEnded,
           ),
           _Phase.ended => _MessageView(
             message: 'The premiere has ended. Thanks for watching!',
@@ -783,6 +864,7 @@ class _ControlsState extends State<_Controls> {
         !widget.isGuest &&
         position > policy.earliest + const Duration(seconds: 1);
     final canForward = !widget.isGuest && !isLive;
+    final canTogglePlay = !value.isPlaying || widget.pausesRemaining > 0;
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -883,11 +965,14 @@ class _ControlsState extends State<_Controls> {
                     const SizedBox(width: 32),
                     IconButton(
                       iconSize: 64,
-                      tooltip: value.isPlaying ? 'Pause' : 'Play',
+                      tooltip: value.isPlaying
+                          ? (canTogglePlay ? 'Pause' : 'No pauses remaining')
+                          : 'Play',
                       icon: Icon(
                         value.isPlaying ? Icons.pause : Icons.play_arrow,
                       ),
-                      onPressed: widget.onTogglePlay,
+                      color: canTogglePlay ? Colors.white : Colors.white38,
+                      onPressed: canTogglePlay ? widget.onTogglePlay : null,
                     ),
                     const SizedBox(width: 32),
                     IconButton(
@@ -973,22 +1058,6 @@ class _ControlsState extends State<_Controls> {
                 children: [
                   _LiveBadge(isLive: isLive, behind: behind),
                   const Spacer(),
-                  if (!isLive)
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                      ),
-                      onPressed: widget.onJumpToLive,
-                      child: const Text(
-                        'Jump to Live',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ),
                   if (widget.showChatButton) ...[
                     const SizedBox(width: 8),
                     TextButton.icon(

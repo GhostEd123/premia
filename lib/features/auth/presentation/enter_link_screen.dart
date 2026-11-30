@@ -7,11 +7,11 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/validators.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../parties/application/watch_party_notifier.dart';
+import '../../parties/domain/watch_party.dart';
 import '../application/auth_notifier.dart';
 
-/// Lets a ticket holder open their emailed magic link. Accepts either a
-/// pasted link / token or a deep link (`/auth/verify?token=...`), in which
-/// case [initialToken] is verified automatically.
+/// Lets a ticket holder or watch-party guest verify their access code (default)
+/// or emailed magic link (`/auth/verify?token=...` / `?inviteToken=...`).
 class EnterLinkScreen extends ConsumerStatefulWidget {
   const EnterLinkScreen({this.initialToken, super.key});
 
@@ -24,12 +24,14 @@ class EnterLinkScreen extends ConsumerStatefulWidget {
 class _EnterLinkScreenState extends ConsumerState<EnterLinkScreen> {
   final TextEditingController _input = TextEditingController();
   String? _inputError;
+  bool _useCode = true;
 
   @override
   void initState() {
     super.initState();
     final token = widget.initialToken;
     if (token != null && token.isNotEmpty) {
+      _useCode = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         ref.read(authNotifierProvider.notifier).verifyMagicLink(token);
       });
@@ -42,11 +44,29 @@ class _EnterLinkScreenState extends ConsumerState<EnterLinkScreen> {
     super.dispose();
   }
 
+  void _toggleInputMode() {
+    setState(() {
+      _useCode = !_useCode;
+      _input.clear();
+      _inputError = null;
+    });
+  }
+
   Future<void> _submit() async {
-    final raw = _input.text;
+    final raw = _input.text.trim();
     final authNotifier = ref.read(authNotifierProvider.notifier);
     final watchPartyNotifier = ref.read(watchPartyNotifierProvider.notifier);
 
+    if (raw.isEmpty) {
+      setState(
+        () => _inputError = _useCode
+            ? 'Enter the access code from your email.'
+            : 'Paste the link from your email.',
+      );
+      return;
+    }
+
+    // 1. If a guest invite link was pasted (in either mode), route via join-lobby
     final inviteToken = Validators.inviteTokenFromUrl(raw);
     if (inviteToken != null) {
       setState(() => _inputError = null);
@@ -55,9 +75,11 @@ class _EnterLinkScreenState extends ConsumerState<EnterLinkScreen> {
         authNotifier.setGuestSession(
           inviteToken: inviteToken,
           partyId: lobby.partyId,
+          userId: lobby.userId,
           filmId: lobby.filmId,
           accessToken: lobby.accessToken,
           guestName: lobby.hostName,
+          isHost: lobby.isHost,
         );
         if (mounted) {
           context.go(RoutePaths.lobby, extra: lobby.film);
@@ -72,6 +94,44 @@ class _EnterLinkScreenState extends ConsumerState<EnterLinkScreen> {
       return;
     }
 
+    // 2. If in "Use Code" mode (and user didn't paste a full URL), call POST /api/auth/verify-code
+    final looksLikeUrl = raw.startsWith('http://') ||
+        raw.startsWith('https://') ||
+        raw.contains('token=');
+    if (_useCode && !looksLikeUrl) {
+      setState(() => _inputError = null);
+      final result = await authNotifier.verifyCode(raw);
+      if (result != null) {
+        if (result.isWatchPartyGuest) {
+          final session = result.session;
+          await watchPartyNotifier.applyVerifiedGuestParty(
+            WatchParty(
+              partyId: session.partyId ?? '',
+              hostName: result.guestName ?? 'Guest',
+              filmId: session.filmId ?? result.film?.id ?? '',
+              status: result.partyStatus ?? 'waiting',
+              userId: session.userId,
+              isHost: false,
+              hostUserId: result.hostUserId,
+              hostOnline: result.hostOnline,
+              guests: result.guests,
+              socketToken: result.socketToken,
+              accessToken: session.accessToken,
+              inviteToken: session.inviteToken,
+              film: result.film,
+            ),
+          );
+          if (mounted) {
+            context.go(RoutePaths.lobby, extra: result.film);
+          }
+        } else if (mounted) {
+          context.go(RoutePaths.marquee);
+        }
+      }
+      return;
+    }
+
+    // 3. Link verification mode (`GET /api/auth/verify?token=...`)
     final token = Validators.magicLinkToken(raw);
     setState(
       () => _inputError = token == null
@@ -103,31 +163,86 @@ class _EnterLinkScreenState extends ConsumerState<EnterLinkScreen> {
         child: ListView(
           padding: const EdgeInsets.all(24),
           children: [
-            const Text(
-              'Open your ticket link',
-              style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
+            Text(
+              _useCode ? 'Enter your ticket code' : 'Open your ticket link',
+              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Paste the link from your ticket email to unlock your premiere.',
-              style: TextStyle(color: AppColors.textSecondary, height: 1.4),
+            Text(
+              _useCode
+                  ? 'Enter the access code from your ticket or invite email to unlock your premiere.'
+                  : 'Paste the link from your ticket email to unlock your premiere.',
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                height: 1.4,
+              ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  _useCode ? 'Ticket Code' : 'Ticket Link',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: _toggleInputMode,
+                  child: Text(
+                    _useCode ? 'Use Link' : 'Use Code',
+                    style: const TextStyle(
+                      color: AppColors.primary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             TextField(
               controller: _input,
-              keyboardType: TextInputType.url,
+              keyboardType: _useCode ? TextInputType.text : TextInputType.url,
+              textCapitalization: _useCode
+                  ? TextCapitalization.characters
+                  : TextCapitalization.none,
               autocorrect: false,
               decoration: InputDecoration(
-                hintText: 'https://…',
+                hintText: _useCode ? 'K7M9-4P2W' : 'https://…',
                 errorText: _inputError,
               ),
             ),
-            if (auth.error != null) ...[
+            if (_inputError != null || auth.error != null) ...[
               const SizedBox(height: 12),
               Text(
-                auth.error!,
+                (_inputError ?? auth.error)!,
                 style: const TextStyle(color: AppColors.primary),
               ),
+              if ((_inputError ?? auth.error ?? '')
+                      .toLowerCase()
+                      .contains('ended') ||
+                  (_inputError ?? auth.error ?? '')
+                      .toLowerCase()
+                      .contains('expired') ||
+                  Validators.inviteTokenFromUrl(_input.text) != null) ...[
+                const SizedBox(height: 12),
+                AppButton(
+                  label: 'Close',
+                  style: AppButtonStyle.outline,
+                  onPressed: () => context.go(RoutePaths.marquee),
+                ),
+              ],
             ],
             const SizedBox(height: 24),
             AppButton(

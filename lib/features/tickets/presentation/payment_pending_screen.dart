@@ -24,7 +24,11 @@ class PaymentPendingScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Spacer(),
-              const Icon(Icons.mark_email_unread_outlined, size: 72, color: AppColors.primary),
+              const Icon(
+                Icons.mark_email_unread_outlined,
+                size: 72,
+                color: AppColors.primary,
+              ),
               const SizedBox(height: 24),
               const Text(
                 'Complete your payment',
@@ -42,19 +46,25 @@ class PaymentPendingScreen extends StatelessWidget {
               Text(
                 'Ref: ${intent.reference}',
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.textMuted,
+                ),
               ),
               if (intent.grossAmount != null) ...[
                 const SizedBox(height: 4),
                 Text(
                   'Amount: ${intent.currency ?? 'NGN'} ${intent.grossAmount} (inc. 7.5% VAT)',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
               ],
               const Spacer(),
               AppButton(
-                label: 'I have my ticket link',
+                label: 'I have my ticket',
                 onPressed: () => context.go(RoutePaths.enterLink),
               ),
               const SizedBox(height: 12),
@@ -65,7 +75,10 @@ class PaymentPendingScreen extends StatelessWidget {
               ),
               TextButton(
                 onPressed: () => context.go(RoutePaths.marquee),
-                child: const Text('Back to Marquee', style: TextStyle(color: AppColors.textSecondary)),
+                child: const Text(
+                  'Back to Marquee',
+                  style: TextStyle(color: AppColors.textSecondary),
+                ),
               ),
             ],
           ),

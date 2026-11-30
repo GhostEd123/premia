@@ -51,6 +51,27 @@ class MagicLinkSession extends Equatable {
     return 1;
   }
 
+  MagicLinkSession copyWith({
+    String? userId,
+    String? claimedTicketId,
+    String? ticketType,
+    String? filmId,
+    String? accessToken,
+    bool? isHost,
+    String? inviteToken,
+    String? partyId,
+  }) =>
+      MagicLinkSession(
+        userId: userId ?? this.userId,
+        claimedTicketId: claimedTicketId ?? this.claimedTicketId,
+        ticketType: ticketType ?? this.ticketType,
+        filmId: filmId ?? this.filmId,
+        accessToken: accessToken ?? this.accessToken,
+        isHost: isHost ?? this.isHost,
+        inviteToken: inviteToken ?? this.inviteToken,
+        partyId: partyId ?? this.partyId,
+      );
+
   @override
   List<Object?> get props => [
         userId,

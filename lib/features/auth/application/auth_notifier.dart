@@ -14,6 +14,8 @@ final authRepositoryProvider = Provider<AuthRepository>(
 
 final verifyMagicLinkProvider =
     Provider((ref) => VerifyMagicLink(ref.watch(authRepositoryProvider)));
+final verifyCodeProvider =
+    Provider((ref) => VerifyCode(ref.watch(authRepositoryProvider)));
 final resendMagicLinkProvider =
     Provider((ref) => ResendMagicLink(ref.watch(authRepositoryProvider)));
 final signOutProvider =
@@ -77,28 +79,59 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
+  /// Verifies a short access code (`POST /api/auth/verify-code`) for either a
+  /// ticket buyer (`type: "ticket"`) or a watch party guest (`type: "watch_party"`).
+  Future<VerifyCodeResult?> verifyCode(String code) async {
+    state = state.copyWith(isLoading: true, error: null);
+    try {
+      final result = await ref.read(verifyCodeProvider)(code);
+      state = state.copyWith(
+        isLoading: false,
+        magicLinkSession: result.session,
+      );
+      return result;
+    } on ApiException catch (e) {
+      state = state.copyWith(isLoading: false, error: e.message);
+      return null;
+    }
+  }
+
   /// Establishes an authenticated guest watch-party session after
   /// `POST /api/parties/join-lobby` succeeds.
   void setGuestSession({
     required String inviteToken,
     required String partyId,
+    String? userId,
     String? filmId,
     String? accessToken,
     String? guestName,
+    bool isHost = false,
   }) {
     state = state.copyWith(
       isLoading: false,
       error: null,
       magicLinkSession: MagicLinkSession(
-        userId: guestName ?? 'guest',
+        userId: (userId != null && userId.isNotEmpty)
+            ? userId
+            : (guestName ?? 'guest'),
         claimedTicketId: '',
         ticketType: 'bundle_4',
         filmId: filmId,
         accessToken: accessToken,
-        isHost: false,
+        isHost: isHost,
         inviteToken: inviteToken,
         partyId: partyId,
       ),
+    );
+  }
+
+  /// Updates `isHost` on the active session (e.g. when `hostChanged` promotes
+  /// this guest to the new host).
+  void promoteToHost(bool isHost) {
+    final current = state.magicLinkSession;
+    if (current == null || current.isHost == isHost) return;
+    state = state.copyWith(
+      magicLinkSession: current.copyWith(isHost: isHost),
     );
   }
 

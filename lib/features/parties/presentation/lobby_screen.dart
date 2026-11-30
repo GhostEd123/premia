@@ -79,26 +79,38 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
     final session = ref.watch(authNotifierProvider).magicLinkSession;
     final isHost = (session?.isHost ?? true) && party.isHost;
 
-    // If guest is on the lobby screen and the host starts the premiere, auto-route to player
-    ref.listen(
-      watchPartyNotifierProvider.select((s) => s.partyStartedEvent),
-      (prev, next) {
-        if (next != null && prev != next && !isHost) {
-          final isTopCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
-          if (!isTopCurrentRoute) return;
-          final filmForPlayer =
-              widget.film ??
-              party.film ??
-              ref.read(nowShowingFilmProvider).asData?.value;
-          if (mounted) {
-            context.push(
-              RoutePaths.player,
-              extra: filmForPlayer?.title ?? 'Premiere',
-            );
-          }
+    ref.listen(watchPartyNotifierProvider.select((s) => s.hostChangedEvent), (
+      prev,
+      next,
+    ) {
+      if (next != null && prev != next) {
+        final myId = party.userId ?? session?.userId;
+        if (myId != null && myId.isNotEmpty && myId == next.newHostUserId) {
+          ref.read(authNotifierProvider.notifier).promoteToHost(true);
         }
-      },
-    );
+      }
+    });
+
+    // If guest is on the lobby screen and the host starts the premiere, auto-route to player
+    ref.listen(watchPartyNotifierProvider.select((s) => s.partyStartedEvent), (
+      prev,
+      next,
+    ) {
+      if (next != null && prev != next && !isHost) {
+        final isTopCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
+        if (!isTopCurrentRoute) return;
+        final filmForPlayer =
+            widget.film ??
+            party.film ??
+            ref.read(nowShowingFilmProvider).asData?.value;
+        if (mounted) {
+          context.push(
+            RoutePaths.player,
+            extra: filmForPlayer?.title ?? 'Premiere',
+          );
+        }
+      }
+    });
 
     // If film not passed via extra, watch party.film or nowShowingFilmProvider
     final activeFilm =

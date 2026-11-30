@@ -187,22 +187,32 @@ class _UpcomingFilmScreenState extends State<UpcomingFilmScreen> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 14),
                       Center(
                         child: GestureDetector(
                           onTap: () => context.push(RoutePaths.enterLink),
                           child: const Text.rich(
                             TextSpan(
-                              style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                              style: TextStyle(
+                                fontSize: 15,
+                                color: AppColors.textSecondary,
+                                height: 1.4,
+                              ),
                               children: [
-                                TextSpan(text: 'Already have a pass? Open the '),
+                                TextSpan(text: 'Already have a pass? Enter the '),
                                 TextSpan(
-                                  text: 'Link',
-                                  style: TextStyle(color: Colors.white, decoration: TextDecoration.underline),
+                                  text: 'code',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                    decoration: TextDecoration.underline,
+                                  ),
                                 ),
-                                TextSpan(text: ' in your email.'),
+                                TextSpan(text: ' from your email.'),
                               ],
                             ),
+                            textAlign: TextAlign.center,
                           ),
                         ),
                       ),

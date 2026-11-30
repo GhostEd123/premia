@@ -16,9 +16,15 @@ class PlaybackAuthorizationDto {
     this.thumbnailToken,
     this.partyId,
     this.socketToken,
+    this.userId,
+    this.isHost = true,
+    this.hostUserId,
   });
 
-  factory PlaybackAuthorizationDto.fromJson(Map<String, dynamic> json) =>
+  factory PlaybackAuthorizationDto.fromJson(
+    Map<String, dynamic> json, {
+    bool defaultIsHost = true,
+  }) =>
       PlaybackAuthorizationDto(
         playbackToken: JsonUtils.string(json, ['playbackToken']),
         streamId: JsonUtils.string(json, ['streamId']),
@@ -28,6 +34,9 @@ class PlaybackAuthorizationDto {
         thumbnailToken: JsonUtils.stringOrNull(json, ['thumbnailToken']),
         partyId: JsonUtils.stringOrNull(json, ['partyId']),
         socketToken: JsonUtils.stringOrNull(json, ['socketToken']),
+        userId: JsonUtils.stringOrNull(json, ['userId']),
+        isHost: json['isHost'] is bool ? json['isHost'] as bool : defaultIsHost,
+        hostUserId: JsonUtils.stringOrNull(json, ['hostUserId']),
       );
 
   final String playbackToken;
@@ -38,6 +47,9 @@ class PlaybackAuthorizationDto {
   final String? thumbnailToken;
   final String? partyId;
   final String? socketToken;
+  final String? userId;
+  final bool isHost;
+  final String? hostUserId;
 
   PlaybackAuthorization toEntity() => PlaybackAuthorization(
         playbackToken: playbackToken,
@@ -48,6 +60,9 @@ class PlaybackAuthorizationDto {
         thumbnailToken: thumbnailToken,
         partyId: partyId,
         socketToken: socketToken,
+        userId: userId,
+        isHost: isHost,
+        hostUserId: hostUserId,
       );
 }
 
@@ -64,7 +79,10 @@ class PlaybackRepositoryImpl implements PlaybackRepository {
     final deviceId = await _deviceIdService.getOrCreate();
     final body = _body(request, deviceId);
     final raw = await _http.post('/playback/authorize', body: body);
-    final dto = PlaybackAuthorizationDto.fromJson(JsonUtils.asMap(raw));
+    final dto = PlaybackAuthorizationDto.fromJson(
+      JsonUtils.asMap(raw),
+      defaultIsHost: !request.isGuest,
+    );
     if (dto.playbackToken.isEmpty) {
       throw const ApiException(ApiException.unexpectedResponse);
     }

@@ -6,6 +6,7 @@ import 'package:video_player/video_player.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/routing/route_paths.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/utils/calendar_launcher.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/common_widgets.dart';
@@ -100,8 +101,15 @@ class _FilmDetailsSheetState extends State<FilmDetailsSheet> {
                   icon: _addedToCalendar
                       ? Icons.check
                       : Icons.calendar_today_outlined,
-                  onPressed: () {
-                    setState(() => _addedToCalendar = !_addedToCalendar);
+                  onPressed: () async {
+                    setState(() => _addedToCalendar = true);
+                    await CalendarLauncher.addPremiereToCalendar(
+                      title: film.title,
+                      description: film.description,
+                      premiereStart: film.premiereStart,
+                      premiereEnd: film.premiereEnd,
+                      durationMinutes: film.durationMinutes,
+                    );
                   },
                 ),
                 if (film.directors.isNotEmpty)

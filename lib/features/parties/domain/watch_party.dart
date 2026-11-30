@@ -11,7 +11,9 @@ class WatchParty extends Equatable {
     required this.hostName,
     required this.filmId,
     this.status = 'not_created',
+    this.userId,
     this.isHost = true,
+    this.hostUserId,
     this.hostOnline = true,
     this.totalPasses = 2,
     this.remainingSlots,
@@ -19,6 +21,7 @@ class WatchParty extends Equatable {
     this.messages = const [],
     this.socketToken,
     this.accessToken,
+    this.inviteToken,
     this.film,
   });
 
@@ -29,8 +32,14 @@ class WatchParty extends Equatable {
   /// Party lifecycle status: `'not_created'`, `'waiting'`, or `'active'`.
   final String status;
 
-  /// True when the current viewer is the ticket-holding host.
+  /// Authenticated user ID returned by `/parties/lobby` or `/parties/join-lobby`.
+  final String? userId;
+
+  /// True when the current viewer is the active host.
   final bool isHost;
+
+  /// User ID of the current watch party host.
+  final String? hostUserId;
 
   /// True when the host is currently connected to the watch party room.
   final bool hostOnline;
@@ -50,6 +59,9 @@ class WatchParty extends Equatable {
   /// Bearer access token returned when a guest calls `POST /parties/join-lobby`.
   final String? accessToken;
 
+  /// Guest invite token returned by `POST /auth/verify-code` (`type: "watch_party"`).
+  final String? inviteToken;
+
   /// Film details returned by `POST /parties/join-lobby`, if provided.
   final Film? film;
 
@@ -66,7 +78,9 @@ class WatchParty extends Equatable {
     String? hostName,
     String? filmId,
     String? status,
+    String? userId,
     bool? isHost,
+    String? hostUserId,
     bool? hostOnline,
     int? totalPasses,
     int? remainingSlots,
@@ -74,6 +88,7 @@ class WatchParty extends Equatable {
     List<PartyMessage>? messages,
     String? socketToken,
     String? accessToken,
+    String? inviteToken,
     Film? film,
   }) =>
       WatchParty(
@@ -81,7 +96,9 @@ class WatchParty extends Equatable {
         hostName: hostName ?? this.hostName,
         filmId: filmId ?? this.filmId,
         status: status ?? this.status,
+        userId: userId ?? this.userId,
         isHost: isHost ?? this.isHost,
+        hostUserId: hostUserId ?? this.hostUserId,
         hostOnline: hostOnline ?? this.hostOnline,
         totalPasses: totalPasses ?? this.totalPasses,
         remainingSlots: remainingSlots ?? this.remainingSlots,
@@ -89,6 +106,7 @@ class WatchParty extends Equatable {
         messages: messages ?? this.messages,
         socketToken: socketToken ?? this.socketToken,
         accessToken: accessToken ?? this.accessToken,
+        inviteToken: inviteToken ?? this.inviteToken,
         film: film ?? this.film,
       );
 
@@ -98,7 +116,9 @@ class WatchParty extends Equatable {
         hostName,
         filmId,
         status,
+        userId,
         isHost,
+        hostUserId,
         hostOnline,
         totalPasses,
         remainingSlots,
@@ -106,7 +126,32 @@ class WatchParty extends Equatable {
         messages,
         socketToken,
         accessToken,
+        inviteToken,
         film,
+      ];
+}
+
+/// Payload emitted by Socket.IO `hostChanged` when the current host leaves and
+/// leadership is transferred to another participant in the room.
+class HostChangedEvent extends Equatable {
+  const HostChangedEvent({
+    required this.partyId,
+    required this.newHostUserId,
+    required this.newHostName,
+    this.previousHostUserId,
+  });
+
+  final String partyId;
+  final String newHostUserId;
+  final String newHostName;
+  final String? previousHostUserId;
+
+  @override
+  List<Object?> get props => [
+        partyId,
+        newHostUserId,
+        newHostName,
+        previousHostUserId,
       ];
 }
 

@@ -9,6 +9,14 @@ class VerifyMagicLink {
   Future<MagicLinkSession> call(String token) => _repository.verifyMagicLink(token);
 }
 
+/// Verifies a short access code (`POST /auth/verify-code`) for a ticket buyer or watch party guest.
+class VerifyCode {
+  const VerifyCode(this._repository);
+  final AuthRepository _repository;
+
+  Future<VerifyCodeResult> call(String code) => _repository.verifyCode(code);
+}
+
 /// Requests a fresh access link for an active premiere.
 class ResendMagicLink {
   const ResendMagicLink(this._repository);

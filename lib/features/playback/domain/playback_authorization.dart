@@ -33,6 +33,9 @@ class PlaybackAuthorization extends Equatable {
     this.thumbnailToken,
     this.partyId,
     this.socketToken,
+    this.userId,
+    this.isHost = true,
+    this.hostUserId,
   });
 
   /// Signed video playback token (Mux / Cloudflare Stream RS256 JWT).
@@ -55,6 +58,15 @@ class PlaybackAuthorization extends Equatable {
   /// Real-time watch party authentication token for Socket.IO connections.
   final String? socketToken;
 
+  /// Authenticated user ID returned by `POST /api/playback/authorize`.
+  final String? userId;
+
+  /// Whether this viewer is currently the active host of the watch party.
+  final bool isHost;
+
+  /// User ID of the current watch party host.
+  final String? hostUserId;
+
   /// True when the playback session belongs to a Watch Party (not a `'single'` ticket).
   bool get isWatchParty => ticketType != 'single' && ticketType.isNotEmpty;
 
@@ -70,5 +82,8 @@ class PlaybackAuthorization extends Equatable {
         thumbnailToken,
         partyId,
         socketToken,
+        userId,
+        isHost,
+        hostUserId,
       ];
 }

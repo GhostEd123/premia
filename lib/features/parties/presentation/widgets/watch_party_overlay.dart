@@ -245,6 +245,9 @@ class _FloatingMessageItemState extends State<_FloatingMessageItem>
             ? (_anim.value / 0.12).clamp(0.0, 1.0)
             : (1.0 - ((_anim.value - 0.12) / 0.88)).clamp(0.0, 1.0);
 
+        final hasUsername =
+            (widget.message.username?.trim().isNotEmpty ?? false);
+
         return Positioned(
           bottom: bottom,
           left: left,
@@ -259,13 +262,30 @@ class _FloatingMessageItemState extends State<_FloatingMessageItem>
                   color: AppColors.primary.withValues(alpha: 0.55),
                 ),
               ),
-              child: Text(
-                widget.message.text,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (hasUsername) ...[
+                    Text(
+                      widget.message.username!.trim(),
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                  ],
+                  Text(
+                    widget.message.text,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -311,12 +331,14 @@ class _FloatingReactionItemState extends State<_FloatingReactionItem>
         final progress = Curves.easeOut.transform(_anim.value);
         final screenHeight = MediaQuery.of(context).size.height;
         final screenWidth = MediaQuery.of(context).size.width;
+        final hasUsername =
+            (widget.reaction.username?.trim().isNotEmpty ?? false);
 
         final bottom = 72.0 + progress * (screenHeight * 0.62);
-        final left = (widget.reaction.xOffset * (screenWidth - 48))
-            .clamp(20.0, screenWidth - 48.0);
+        final left = (widget.reaction.xOffset * (screenWidth - 96))
+            .clamp(20.0, screenWidth - 96.0);
         final opacity = (1.0 - _anim.value).clamp(0.0, 1.0);
-        final scale = 1.0 + (progress * 0.45);
+        final scale = 1.0 + (progress * 0.35);
 
         return Positioned(
           bottom: bottom,
@@ -325,9 +347,38 @@ class _FloatingReactionItemState extends State<_FloatingReactionItem>
             opacity: opacity,
             child: Transform.scale(
               scale: scale,
-              child: Text(
-                widget.reaction.emoji,
-                style: const TextStyle(fontSize: 30),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    widget.reaction.emoji,
+                    style: const TextStyle(fontSize: 30),
+                  ),
+                  if (hasUsername) ...[
+                    const SizedBox(height: 2),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.55),
+                        ),
+                      ),
+                      child: Text(
+                        widget.reaction.username!.trim(),
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
           ),

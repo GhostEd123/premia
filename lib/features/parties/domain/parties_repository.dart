@@ -37,17 +37,22 @@ abstract class PartiesRepository {
   /// GET /parties/lobby — fetches current lobby state by ticketId or partyId.
   Future<WatchParty> getLobby({String? ticketId, String? partyId});
 
-  /// Stream of incoming quick-chat message strings from `receiveQuickMessage`.
-  Stream<String> get incomingQuickMessages;
+  /// Stream of incoming quick-chat messages (`text` + optional `username` + optional `userId`) from `receiveQuickMessage`.
+  Stream<({String text, String? username, String? userId})>
+      get incomingQuickMessages;
 
-  /// Stream of incoming emoji reactions from `receiveReaction`.
-  Stream<String> get incomingReactions;
+  /// Stream of incoming emoji reactions (`emoji` + optional `username` + optional `userId`) from `receiveReaction`.
+  Stream<({String emoji, String? username, String? userId})>
+      get incomingReactions;
 
   /// Stream of real-time lobby state updates from `lobbyUpdated`.
   Stream<WatchParty> get lobbyUpdates;
 
   /// Stream of `partyStarted` events when the host starts the premiere.
   Stream<PartyStartedEvent> get partyStartedEvents;
+
+  /// Stream of `hostChanged` events when host leadership is transferred to another participant.
+  Stream<HostChangedEvent> get hostChangedEvents;
 
   /// Stream of real-time host playback sync events (play, pause, seek, heartbeat).
   Stream<PartyPlaybackSync> get playbackSyncEvents;
