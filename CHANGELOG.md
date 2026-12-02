@@ -9,6 +9,25 @@ All notable changes to the Premia project will be documented in this file.
 
 ---
 
+## [02/12/26] - 2026-12-02
+
+### 1. Fix Guest Infinite Loading After Host Pause/Resume (Eliminate Repeated HLS Decoder Flushes)
+- **What Was Added / Modified:**
+  - `lib/features/parties/data/parties_repository_impl.dart`:
+    - Updated `emitHostPlaybackState` so host resume emits a single `videoAction: play` event (and seek emits a single `videoAction: seek`) instead of firing 3 overlapping events (`videoAction: play`, `videoAction: resume`, `timeUpdate`) simultaneously.
+  - `lib/features/playback/presentation/player_screen.dart`:
+    - Added `_pendingHostSync` queueing in `_applyHostPlaybackSync` so incoming `pause`/`play`/`seek` events are never dropped while a previous sync is executing.
+    - Separated handling of `pause`, `play/resume`, `seek`, and periodic `syncTimestamp` heartbeats:
+      - On `play/resume`, resumes directly from already-buffered frames without calling `seekTo` unless drift exceeds `2.5s`, and sets a 5-second post-resume cooldown (`_lastGuestSeekAt`) so periodic heartbeats cannot flush ExoPlayer while it resumes.
+      - On periodic `syncTimestamp` heartbeats, skips `seekTo` while `controller.value.isBuffering` or within the 5-second post-seek cooldown, uses smooth `setPlaybackSpeed` micro-adjustments (`0.92x` when slightly ahead, `1.08x` when slightly behind) for drifts between `0.6s` and `3.5s`, and only performs a hard `seekTo` if drift exceeds `3.5s`.
+    - Reset playback speed to `1.0x` and resumed playback cleanly when `hostChanged` promotes a guest to the new host.
+- **Explanation:**
+  - In Android ExoPlayer, calling `seekTo` every 2 seconds on HLS streams flushes the H.264/AAC hardware decoders (`Ignoring stale input buffer done callback`) before the previous segment finishes buffering, trapping the guest in an infinite loading state after host pause/resume until the host exited. Eliminating duplicate resume bursts, respecting buffering/cooldown windows, and using playback-speed micro-sync resolves the infinite loading loop completely.
+- **General Project Impact:**
+  - Makes host pause, resume, seek, and continuous watch-party playback smooth and buffer-free on Android/iOS HLS players.
+
+---
+
 ## [30/11/26] - 2026-11-30
 
 ### 1. Restore Strict Host-Only Pause/Play Controls, Fix Guest Username Resolution & Lock Guest Timestamp to Host

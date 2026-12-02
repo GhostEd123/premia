@@ -612,23 +612,15 @@ class PartiesRepositoryImpl implements PartiesRepository {
         'timestamp': safeTimestamp,
       });
     } else if (action == 'play' || action == 'resume') {
+      // Emit a single `videoAction: play` event so guests don't receive
+      // overlapping pause/play/timestamp bursts that flush the video decoder.
       _emitEvent('videoAction', {
         'action': 'play',
-        'timestamp': safeTimestamp,
-      });
-      _emitEvent('videoAction', {
-        'action': 'resume',
-        'timestamp': safeTimestamp,
-      });
-      _emitEvent('timeUpdate', {
         'timestamp': safeTimestamp,
       });
     } else if (action == 'seek') {
       _emitEvent('videoAction', {
         'action': 'seek',
-        'timestamp': safeTimestamp,
-      });
-      _emitEvent('timeUpdate', {
         'timestamp': safeTimestamp,
       });
     } else {

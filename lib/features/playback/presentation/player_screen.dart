@@ -48,6 +48,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Timer? _hostSyncTimer;
   Timer? _guestSyncPollTimer;
   DateTime? _authorizeStartedAt;
+  DateTime? _lastGuestSeekAt;
+  PartyPlaybackSync? _pendingHostSync;
+  double _guestPlaybackSpeed = 1.0;
   bool _isHostPaused = false;
   bool _isApplyingHostSync = false;
   bool _isStartingPlayback = false;
@@ -336,7 +339,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _startHostSyncBroadcaster() {
     _hostSyncTimer?.cancel();
     _broadcastHostState(action: 'sync');
-    _hostSyncTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+    _hostSyncTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       if (!mounted || _phase != _Phase.playing) return;
       _broadcastHostState(action: 'sync');
     });
@@ -344,14 +347,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _startGuestSyncPoller(String partyId) {
     _guestSyncPollTimer?.cancel();
-    _guestSyncPollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _guestSyncPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!mounted || _phase != _Phase.playing || !_isGuest) return;
       final lastSync = ref.read(watchPartyNotifierProvider).hostPlaybackSync;
-      // Poll REST `/parties/:partyId/sync` if we haven't received a real-time
-      // Socket.IO `syncVideo` / `syncTimestamp` event within the last 4 seconds.
+      // Only poll REST `/parties/:partyId/sync` if we haven't received a real-time
+      // Socket.IO `syncVideo` / `syncTimestamp` event within the last 6 seconds.
       if (lastSync == null ||
           DateTime.now().difference(lastSync.receivedAt) >
-              const Duration(seconds: 4)) {
+              const Duration(seconds: 6)) {
         ref.read(watchPartyNotifierProvider.notifier).pollSync(partyId: partyId);
       }
     });
@@ -370,14 +373,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         );
   }
 
+  Future<void> _setGuestSpeed(VideoPlayerController c, double speed) async {
+    if ((_guestPlaybackSpeed - speed).abs() < 0.01) return;
+    _guestPlaybackSpeed = speed;
+    try {
+      await c.setPlaybackSpeed(speed);
+    } catch (_) {}
+  }
+
   Future<void> _applyHostPlaybackSync(PartyPlaybackSync sync) async {
-    if (!_isGuest || _isApplyingHostSync) return;
+    if (!_isGuest) return;
     final c = _controller;
     if (c == null || !c.value.isInitialized || _phase != _Phase.playing) return;
+
+    // Never drop an incoming pause/play/seek event if another sync is running —
+    // queue the latest update and process it immediately afterward.
+    if (_isApplyingHostSync) {
+      _pendingHostSync = sync;
+      return;
+    }
 
     _isApplyingHostSync = true;
     try {
       if (sync.isEnded) {
+        await _setGuestSpeed(c, 1.0);
         await c.pause();
         if (mounted) {
           setState(() => _phase = _Phase.ended);
@@ -387,50 +406,113 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
       final hostPausedChanged = _isHostPaused != sync.isPaused;
       _isHostPaused = sync.isPaused;
-      final isExplicitHostAction =
-          sync.action == 'pause' ||
-          sync.action == 'play' ||
-          sync.action == 'resume' ||
-          sync.action == 'seek';
+      final action = sync.action.toLowerCase();
+      final isExplicitSeek = action == 'seek';
+      final isExplicitPause = action == 'pause' || action == 'paused';
+      final isExplicitPlay =
+          action == 'play' || action == 'resume' || action == 'playing';
 
+      Duration? target;
       if (sync.currentTimeSeconds > 0) {
         final videoDuration = c.value.duration;
-        var target = sync.position;
-        if (videoDuration > Duration.zero && target > videoDuration) {
-          target = Duration(
+        var resolved = sync.position;
+        if (videoDuration > Duration.zero && resolved > videoDuration) {
+          resolved = Duration(
             milliseconds:
-                target.inMilliseconds % videoDuration.inMilliseconds,
+                resolved.inMilliseconds % videoDuration.inMilliseconds,
           );
         }
-        final currentPos = c.value.position;
-        final signedDiffMs = (currentPos - target).inMilliseconds;
-        final driftMs = signedDiffMs.abs();
-        // If the guest is ahead of the host by > 700ms, or behind by > 1400ms,
-        // or on any explicit host pause/play/seek action (> 400ms), snap to the
-        // host's exact timestamp so the guest is never ahead of the host.
-        final shouldSnap =
-            (isExplicitHostAction || hostPausedChanged)
-                ? driftMs > 400
-                : (signedDiffMs > 700 || driftMs > 1400);
-        if (shouldSnap) {
-          await c.seekTo(target);
-        }
+        target = resolved;
       }
 
+      // 1. Handle PAUSE: pause immediately first, then align timestamp if needed.
       if (sync.isPaused) {
+        await _setGuestSpeed(c, 1.0);
         if (c.value.isPlaying) {
           await c.pause();
         }
-      } else {
+        if (target != null && (isExplicitPause || hostPausedChanged)) {
+          final driftMs = (c.value.position - target).inMilliseconds.abs();
+          if (driftMs > 1200) {
+            _lastGuestSeekAt = DateTime.now();
+            await c.seekTo(target);
+          }
+        }
+      }
+      // 2. Handle EXPLICIT PLAY / RESUME: resume immediately from buffered frames
+      //    without flushing the HLS decoder unless drifted far away (> 2.5s).
+      else if (isExplicitPlay || (hostPausedChanged && !sync.isPaused)) {
+        await _setGuestSpeed(c, 1.0);
+        if (target != null) {
+          final driftMs = (c.value.position - target).inMilliseconds.abs();
+          if (driftMs > 2500) {
+            _lastGuestSeekAt = DateTime.now();
+            await c.seekTo(target);
+          }
+        }
+        if (!c.value.isPlaying) {
+          await c.play();
+        }
+        // Give ExoPlayer a brief grace window after resuming so periodic
+        // heartbeats don't flush its freshly resumed HLS buffer.
+        _lastGuestSeekAt = DateTime.now();
+      }
+      // 3. Handle EXPLICIT HOST SEEK (-10s / +10s / scrubber): jump immediately.
+      else if (isExplicitSeek && target != null) {
+        await _setGuestSpeed(c, 1.0);
+        final driftMs = (c.value.position - target).inMilliseconds.abs();
+        if (driftMs > 800) {
+          _lastGuestSeekAt = DateTime.now();
+          await c.seekTo(target);
+        }
         if (!c.value.isPlaying) {
           await c.play();
         }
       }
-      if ((hostPausedChanged || isExplicitHostAction) && mounted) {
+      // 4. Handle PERIODIC `syncTimestamp` HEARTBEAT while playing:
+      //    - Never interrupt an active HLS buffer (`isBuffering`) or post-seek cooldown
+      //      (which previously flushed ExoPlayer every 2s into an infinite spinner).
+      //    - Use smooth playback speed micro-adjustments (0.92x / 1.08x) for small
+      //      drifts (0.6s – 3.5s) and only hard-seek if drift exceeds 3.5 seconds.
+      else {
+        if (!c.value.isPlaying) {
+          await c.play();
+        }
+        if (target != null && !c.value.isBuffering) {
+          final now = DateTime.now();
+          final inSeekCooldown =
+              _lastGuestSeekAt != null &&
+              now.difference(_lastGuestSeekAt!) < const Duration(seconds: 5);
+          final signedDiffMs = (c.value.position - target).inMilliseconds;
+          final driftMs = signedDiffMs.abs();
+
+          if (driftMs > 3500 && !inSeekCooldown) {
+            await _setGuestSpeed(c, 1.0);
+            _lastGuestSeekAt = now;
+            await c.seekTo(target);
+          } else if (signedDiffMs > 600) {
+            // Guest is slightly ahead of host -> gently slow down without flushing decoder
+            await _setGuestSpeed(c, 0.92);
+          } else if (signedDiffMs < -1000) {
+            // Guest is slightly behind host -> gently catch up without flushing decoder
+            await _setGuestSpeed(c, 1.08);
+          } else {
+            // In sync -> normal 1.0x speed
+            await _setGuestSpeed(c, 1.0);
+          }
+        }
+      }
+
+      if ((hostPausedChanged || isExplicitPause || isExplicitPlay) && mounted) {
         setState(() {});
       }
     } finally {
       _isApplyingHostSync = false;
+      final queued = _pendingHostSync;
+      _pendingHostSync = null;
+      if (queued != null && mounted && _isGuest) {
+        unawaited(_applyHostPlaybackSync(queued));
+      }
     }
   }
 
@@ -592,6 +674,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               _isHostPaused = false;
             });
             _guestSyncPollTimer?.cancel();
+            _pendingHostSync = null;
+            final c = _controller;
+            if (c != null && c.value.isInitialized) {
+              unawaited(_setGuestSpeed(c, 1.0));
+              if (!c.value.isPlaying) {
+                unawaited(c.play());
+              }
+            }
             ref.read(authNotifierProvider.notifier).promoteToHost(true);
             ref
                 .read(watchPartyNotifierProvider.notifier)
